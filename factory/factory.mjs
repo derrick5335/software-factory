@@ -70,7 +70,7 @@ function pi({ name, model, cwd, prompt, resume = false, tools = [] }) {
 const rules = {
   fix: 'Add a test that fails an assertion on the old code and passes on yours.',
   feature: 'Add a test that fails on the old code and passes on yours.',
-  refactor: 'Behaviour must not change. Add a test that pins down existing behaviour and passes on both the old and the new code. Do not change existing tests.',
+  refactor: 'Behaviour must not change. Add a test that pins down existing behaviour and passes on both the old and the new code, so import only modules that already exist. Do not change existing tests.',
   'test-refactor': 'Change only tests. The tests must not get weaker: mutation testing compares them.',
   chore: 'All tests must stay green. Add a test that checks the result.',
 }
