@@ -84,9 +84,11 @@ jobs:
   ship:
     needs: [ticket, build]
     concurrency: { group: ship, queue: max }
-    permissions: { contents: write, issues: write }
+    permissions: { contents: read, issues: write }
     uses: ./.github/workflows/ship.yml
     with: { ticket: '${{ needs.ticket.outputs.ticket }}' }
+    # Lives in the `land` environment, so only the land job sees a value. Not passed = silently empty.
+    secrets: { LAND_KEY: '${{ secrets.LAND_KEY }}' }
 
   # Anything red above: hand the ticket back to a person. A scheduled ticket is closed; the next run writes a new one.
   report:

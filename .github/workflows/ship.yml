@@ -5,6 +5,8 @@ on:
   workflow_call:
     inputs:
       ticket: { type: string, required: true }
+    secrets:
+      LAND_KEY: { required: true }
 
 jobs:
   # 3. Judge again on a clean machine that Pi never touched. No keys, no write access.
@@ -33,10 +35,12 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: { contents: write, issues: write }
+    permissions: { contents: read, issues: write }
     environment: land
     steps:
-      # LAND_KEY is the deploy key that the main ruleset lets through. Without it, checkout uses the job token.
+      # LAND_KEY is the deploy key that the main ruleset lets through. The job token cannot write to main.
+      - run: '[ "$HAS_KEY" = true ] || { echo "::error::LAND_KEY is empty"; exit 1; }'
+        env: { HAS_KEY: "${{ secrets.LAND_KEY != '' }}" }
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.verify.outputs.base }}', ssh-key: '${{ secrets.LAND_KEY }}' }
       - uses: actions/download-artifact@v8
