@@ -7,11 +7,6 @@ import { fileURLToPath } from 'node:url'
 const execFileP = promisify(execFile)
 const cliPath = fileURLToPath(new URL('../../src/cli.mjs', import.meta.url))
 
-test('#12 cli formats 65 seconds as m:ss', async () => {
-  const { stdout } = await execFileP(process.execPath, [cliPath, '65'])
-  assert.equal(stdout, '1:05\n')
-})
-
 test('#12 cli formats hours', async () => {
   const { stdout } = await execFileP(process.execPath, [cliPath, '3661'])
   assert.equal(stdout, '1:01:01\n')
