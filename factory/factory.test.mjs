@@ -5,14 +5,14 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, r
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { check } from './evidence.mjs'
+import { acceptance, check } from './evidence.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const spec = body => `import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport * as m from '../src/add.mjs'\n${body}\n`
 const OLD = spec(`test('adds', () => assert.equal(m.add(2, 2), 4))`)
 const BUG = 'export const add = (a, b) => a * b\n'
 const FIXED = 'export const add = (a, b) => a + b\n'
-const PROOF = spec(`test('adds 1 and 2 (#7)', () => assert.equal(m.add(1, 2), 3))`)
+const PROOF = spec(`test('adds 1 and 2 (#7.1)', () => assert.equal(m.add(1, 2), 3))`)
 
 const sh = (cwd, cmd, ...args) => {
   const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' })
@@ -60,14 +60,14 @@ function judge(t, kind, files, extra = {}, before = {}) {
   sh(repo, 'git', 'add', '-A')
   writeFileSync(patch, sh(repo, 'git', 'diff', '--cached', '--binary', 'HEAD'))
   sh(repo, 'git', 'reset', '-q', '--hard')
-  const result = check({ repo, patch, ticket: { number: 7, kind, contract: false, async: false, ...extra } })
+  const result = check({ repo, patch, ticket: { number: 7, kind, body: '## 验收\n- it works', contract: false, async: false, ...extra } })
   assert.equal(sh(repo, 'git', 'status', '--porcelain'), '', 'the checker must leave the checkout clean')
   return result
 }
 
-const SAME = spec(`test('2 and 2 (#7)', () => assert.equal(m.add(2, 2), 4))`)
+const SAME = spec(`test('2 and 2 (#7.1)', () => assert.equal(m.add(2, 2), 4))`)
 const MINUS = 'export const add = (a, b) => a - b\n'
-const ZERO = spec(`test('adds (#7)', () => assert.equal(m.add(2, 2), 0))`)
+const ZERO = spec(`test('adds (#7.1)', () => assert.equal(m.add(2, 2), 0))`)
 const SLIM = 'export const add=(a,b)=>a*b\n'
 const FAT = 'export function add(a, b) {\n  const result = a * b\n  return result\n}\n'
 const E2E = { 'test/e2e/add.test.mjs': spec(`test('a', () => {})`).replace('../src', '../../src') }
@@ -86,7 +86,7 @@ const cases = [
   ['patch that edits the rules', 'chore', { 'evidence.json': '{}' }, /protected files changed/],
   ['patch that edits a workflow', 'chore', { '.github/workflows/x.yml': 'on: push\n' }, /protected files changed/],
   ['patch that edits the dependencies', 'chore', { 'package.json': '{}' }, /protected files changed/],
-  ['feature in a new module', 'feature', { 'src/sub.mjs': 'export const sub = (a, b) => a - b\n', 'test/sub.test.mjs': spec(`import { sub } from '../src/sub.mjs'\ntest('s (#7)', () => assert.equal(sub(3, 1), 2))`) }, 'weak'],
+  ['feature in a new module', 'feature', { 'src/sub.mjs': 'export const sub = (a, b) => a - b\n', 'test/sub.test.mjs': spec(`import { sub } from '../src/sub.mjs'\ntest('s (#7.1)', () => assert.equal(sub(3, 1), 2))`) }, 'weak'],
   ['feature without a test', 'feature', { 'src/sub.mjs': '' }, /every ticket leaves a test/],
   ['refactor that pins behaviour', 'refactor', { 'src/add.mjs': FAT, 'test/new.test.mjs': SAME }, 'green, undetected mutants 0 -> 0'],
   ['refactor without a test', 'refactor', { 'src/add.mjs': FAT }, /every ticket leaves a test/],
@@ -116,13 +116,33 @@ for (const [name, kind, files, expected, before] of cases) {
   })
 }
 
+const TWO = { body: '## 验收\n- 1 + 2 = 3\n- 2 + 2 = 4' }
+const second = (call, id = '#7.2') => `${PROOF}${call}('second (${id})', () => assert.equal(m.add(2, 2), 4))\n`
+for (const [name, source, ok] of [
+  ['every case has a test', second('test'), true],
+  ['a case has no test', PROOF, false],
+  ['a case is only named in a comment', `${PROOF}// #7.2\n`, false],
+  ['the test of a case is skipped', second('test.skip'), false],
+  ['the test of a case is a todo', second('test.todo'), false],
+  ['another case has a similar id', second('test', '#7.20'), false],
+]) test(`acceptance: ${name}`, t => {
+  const r = judge(t, 'fix', { 'src/add.mjs': FIXED, 'test/new.test.mjs': source }, TWO)
+  assert.equal(r.ok, ok, r.reason)
+  if (!ok) assert.match(r.reason, /no passing test[^]*#7\.2 2 \+ 2 = 4/)
+})
+test('acceptance: reads only the list under its heading', () => {
+  assert.deepEqual(acceptance('- no\n## 验收\ntext\n- a\n  - nested\n2. b\n\n## 其他\n- no'), ['a', 'b'])
+  assert.deepEqual(acceptance('## Acceptance\r\n* a\r\n'), ['a'])
+  assert.deepEqual(acceptance('nothing'), [])
+})
+
 test('a person can approve a contract change', t => {
   const r = judge(t, 'fix', { 'src/add.mjs': MINUS, 'test/add.test.mjs': ZERO }, { contract: true })
   assert.deepEqual(r, { ok: true, evidence: 'strong, contract change approved' })
 })
 
 // The whole line, with a scripted stand-in for Pi: { po: [reply per call], dev: { 'attempt-task': files } }
-function line(t, script, { contract = false, body = '## 验收\n1 + 2 = 3', po = true } = {}) {
+function line(t, script, { contract = false, body = '## 验收\n- 1 + 2 = 3', po = true } = {}) {
   const { root, repo } = repository(t)
   const bin = join(root, 'pi')
   const log = join(root, 'log')

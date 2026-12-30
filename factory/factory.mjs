@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { check } from './evidence.mjs'
+import { acceptance, check } from './evidence.mjs'
 import { mapLimit, PARALLEL_DEVS, parsePlan, PO_PROMPT } from './plan.mjs'
 
 const ATTEMPTS = 3
@@ -37,7 +37,8 @@ copyFileSync(join(repo, 'factory', 'models.json'), join(agentDir, 'models.json')
 writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ retry: { maxRetries: 8, baseDelayMs: 2000, maxAgentDelayMs: 60000 } }))
 const ticket = JSON.parse(readFileSync(ticketPath, 'utf8'))
 const isProtected = file => new RegExp(JSON.parse(readFileSync(join(repo, 'evidence.json'), 'utf8')).protected).test(file)
-if (!/^#+\s*(验收|acceptance)/im.test(ticket.body ?? '')) stop('the issue has no "## 验收" (or "## Acceptance") section')
+const cases = acceptance(ticket.body ?? '')
+if (!cases.length) stop('the issue has no list of cases under "## 验收" (or "## Acceptance")')
 if (!DEV_MODEL || !PI_API_KEY) stop('DEV_MODEL and PI_API_KEY must be set')
 
 const git = (cwd, ...args) => {
@@ -77,7 +78,10 @@ const rules = {
   chore: 'All tests must stay green. Add a test that checks the result.',
 }
 const brief = `Kind: ${ticket.kind}. ${rules[ticket.kind] ?? ''}
-Put "#${ticket.number}" in the name of every test you add. Do not edit existing tests to fit new code.
+Put "#${ticket.number}" in the name of every test you add.${ticket.async ? '' : `
+Every acceptance case below needs its own test, with the case id in the test name. The test must really check that case:
+${cases.map((text, i) => `#${ticket.number}.${i + 1} ${text}`).join('\n')}`}
+Do not edit existing tests to fit new code.
 Test rules are in evidence.json. These files are off limits: evidence.json, AGENTS.md, package.json, stryker.config.json, factory/, .github/, .pi/.
 
 # ${ticket.title}

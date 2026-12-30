@@ -3,6 +3,7 @@
   "test": ["node", "--test", "--test-reporter=tap"],
   "all": ["test/**/*.test.mjs"],
   "assertion": "code: 'ERR_ASSERTION'",
+  "passed": "^\\s*ok \\d+ - ((?!.* # (?:SKIP|TODO)).*)$",
   "mutation": {
     "run": [["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], ["npx", "stryker", "run"]],
     "report": "reports/mutation/mutation.json"

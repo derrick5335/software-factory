@@ -9,6 +9,12 @@ import { pathToFileURL } from 'node:url'
 
 export const KINDS = ['fix', 'feature', 'refactor', 'test-refactor', 'chore']
 
+/** The list items under "## 验收" (or "## Acceptance"), in order. Item k of ticket n is called #n.k. */
+export function acceptance(body) {
+  const section = body.split(/^#+\s*(?:验收|acceptance).*$/im)[1]?.split(/^#+\s/m)[0] ?? ''
+  return [...section.matchAll(/^(?:[-*]|\d+[.)])\s+(.+)$/gm)].map(m => m[1].trim())
+}
+
 function git(cwd, ...args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 })
   if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr || r.error}`)
@@ -22,7 +28,7 @@ const size = text => {
   return { lines: lines.length, chars: lines.join('').replace(/\s/g, '').length }
 }
 
-/** ticket: { number, kind, contract, async }. async marks the factory's own refactoring runs, which must also reach a goal. */
+/** ticket: { number, kind, body, contract, async }. async marks the factory's own refactoring runs, which must also reach a goal. */
 export function check({ repo, patch, ticket }) {
   const { number, kind } = ticket
   const no = (reason, needsHuman = false) => ({ ok: false, needsHuman, reason })
@@ -115,6 +121,15 @@ export function check({ repo, patch, ticket }) {
 
     const green = run(checkout(next), rules.all)
     if (!green.pass) return no(`tests fail on the new code${tail(green)}`)
+
+    // Every acceptance case has a test that names it and really ran: comments and skipped tests do not count.
+    if (!ticket.async) {
+      const cases = acceptance(ticket.body)
+      if (!cases.length) return no('the ticket lists no acceptance cases', true)
+      const passed = [...green.output.matchAll(new RegExp(rules.passed, 'gm'))].map(m => m[1].replace(/\\#/g, '#'))
+      const missing = cases.map((text, i) => ({ id: `#${number}.${i + 1}`, text })).filter(({ id }) => !passed.some(name => new RegExp(`${id}(?!\\d)`).test(name)))
+      if (missing.length) return no(`these acceptance cases have no passing test with their id in its name:\n${missing.map(c => `- ${c.id} ${c.text}`).join('\n')}`)
+    }
 
     let evidence = 'green'
     if (kind === 'fix' || kind === 'feature') {
