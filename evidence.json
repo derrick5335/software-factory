@@ -1,0 +1,9 @@
+{
+  "setup": [],
+  "test": ["node", "--test", "--test-reporter=tap"],
+  "all": ["test/**/*.test.mjs"],
+  "assertion": "code: 'ERR_ASSERTION'",
+  "testFiles": "^test/",
+  "specFiles": "\\.test\\.mjs$",
+  "protected": "^(factory/|\\.github/|\\.pi/|evidence\\.json$|AGENTS\\.md$)"
+}

@@ -1,0 +1,112 @@
+name: factory
+
+on:
+  issues:
+    types: [labeled]
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: factory-${{ github.event.issue.number || github.ref }}
+
+jobs:
+  # Pushes and PRs: the factory's own tests, including the bad samples.
+  test:
+    if: github.event_name != 'issues'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm test
+
+  # 1. Pi edits files. Holds the model key, cannot write to GitHub.
+  build:
+    if: github.event_name == 'issues' && startsWith(github.event.label.name, 'factory:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
+      - run: node factory/factory.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/change.patch"
+        env:
+          PI_MODEL: ${{ vars.PI_MODEL }}
+          PI_API_KEY: ${{ secrets.PI_API_KEY }}
+      - uses: actions/upload-artifact@v7
+        with: { name: change, path: '${{ runner.temp }}/change.patch', if-no-files-found: error }
+
+  # 2. Judge again on a clean machine that Pi never touched. No keys, no write access.
+  verify:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v8
+        with: { name: change, path: '${{ runner.temp }}' }
+      - run: node factory/evidence.mjs "$RUNNER_TEMP/change.patch" "${LABEL#factory:}" $CONTRACT
+        env:
+          LABEL: ${{ github.event.label.name }}
+          CONTRACT: ${{ contains(github.event.issue.labels.*.name, 'contract-change') && '--allow-contract-change' || '' }}
+
+  # 3. The only job that can write to main. Runs no code from the patch.
+  land:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: write, issues: write }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: '${{ github.sha }}' }
+      - uses: actions/download-artifact@v8
+        with: { name: change, path: '${{ runner.temp }}' }
+      # If main moved since the check, the push is refused and nothing lands.
+      - run: |
+          git config user.name 'software-factory[bot]'
+          git config user.email 'software-factory@users.noreply.github.com'
+          git apply --index --whitespace=nowarn "$RUNNER_TEMP/change.patch"
+          git commit -m "$TITLE" -m "Kind: ${LABEL#factory:}
+          Issue: #$ISSUE
+          Contract-Change: $CONTRACT
+          Run: $RUN"
+          git push origin HEAD:refs/heads/main
+          gh issue close "$ISSUE" --comment "Landed as $(git rev-parse HEAD). Evidence: $RUN"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: ${{ github.event.issue.title }}
+          LABEL: ${{ github.event.label.name }}
+          ISSUE: ${{ github.event.issue.number }}
+          CONTRACT: ${{ contains(github.event.issue.labels.*.name, 'contract-change') && 'approved' || 'no' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # Anything red above: hand the ticket back to a person.
+  report:
+    needs: [build, verify, land]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions: { issues: write }
+    steps:
+      - run: |
+          gh issue edit "$ISSUE" --remove-label "$LABEL"
+          gh issue comment "$ISSUE" --body "Stopped, main is unchanged. Reason: $RUN"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ github.event.label.name }}
+          ISSUE: ${{ github.event.issue.number }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
