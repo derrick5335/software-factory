@@ -8,7 +8,8 @@ on:
     - cron: '0 18 * * 4' # code refactoring: shrink product code
   workflow_dispatch:
     inputs:
-      kind: { type: choice, options: [test-refactor, refactor], required: true }
+      kind: { type: choice, options: [test-refactor, refactor] }
+      ticket: { type: string, description: 'Issue number, used by the next job' }
   push:
     branches: [main]
   pull_request:
@@ -16,7 +17,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: factory-${{ github.event.issue.number || github.run_id }}
+  group: factory-${{ inputs.ticket || github.event.issue.number || github.run_id }}
+  queue: max
 
 jobs:
   # Pushes and PRs: the factory's own tests, including the bad samples.
@@ -65,7 +67,7 @@ jobs:
     permissions: { contents: read }
     steps:
       - uses: actions/checkout@v7
-        with: { ref: '${{ github.sha }}', persist-credentials: false }
+        with: { ref: main, persist-credentials: false }
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
@@ -90,6 +92,21 @@ jobs:
     # Lives in the `land` environment, so only the land job sees a value. Not passed = silently empty.
     secrets: { LAND_KEY: '${{ secrets.LAND_KEY }}' }
 
+  # 5. Start the tickets that waited for this one. The ticket job checks whether they still wait for others.
+  next:
+    needs: [ticket, ship]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: write, issues: read }
+    steps:
+      - run: |
+          waiting=$(gh api "repos/$GH_REPO/issues/$ISSUE/dependencies/blocking?per_page=100" --jq '.[] | select(.state == "open" and (.repository_url | endswith("/" + env.GH_REPO))) | .number')
+          for n in $waiting; do gh workflow run factory.yml --ref main -f ticket="$n"; done
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ fromJSON(needs.ticket.outputs.ticket).number }}
+
   # Anything red above: hand the ticket back to a person. A scheduled ticket is closed; the next run writes a new one.
   report:
     needs: [ticket, build, ship]
@@ -106,5 +123,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ISSUE: ${{ fromJSON(needs.ticket.outputs.ticket).number }}
           ASYNC: ${{ fromJSON(needs.ticket.outputs.ticket).async }}
-          LABEL: ${{ github.event.label.name }}
+          LABEL: factory:${{ fromJSON(needs.ticket.outputs.ticket).kind }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
