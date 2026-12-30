@@ -1,0 +1,27 @@
+name: feishu
+
+# Optional: sends one message to a Feishu group. Without the FEISHU_WEBHOOK secret it does nothing.
+# https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot
+on:
+  workflow_call:
+    inputs:
+      text: { type: string, required: true }
+    secrets:
+      FEISHU_WEBHOOK: { required: false }
+
+permissions: {}
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Feishu can refuse a message with HTTP 200, so read the code in the reply.
+      - run: |
+          [ -n "$FEISHU_WEBHOOK" ] || exit 0
+          jq -n --arg text "软件工厂 $TEXT" '{msg_type: "text", content: {text: $text}}' |
+            curl -sS -H 'Content-Type: application/json' -d @- "$FEISHU_WEBHOOK" |
+            jq -es '.[0].code == 0 or error(tostring)'
+        env:
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          TEXT: ${{ inputs.text }}

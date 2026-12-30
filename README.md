@@ -37,6 +37,13 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 /justdothem #12 #13
 ```
 
+可选，把通知发到飞书：在飞书群里加一个[自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)，安全设置选“自定义关键词”，填 `软件工厂`，再把它的 webhook 地址存成仓库 secret。
+等批准、已落地、已停下时各发一条带链接的消息。不设这个 secret 就不发。
+
+```bash
+gh secret set FEISHU_WEBHOOK -R derrick5335/software-factory
+```
+
 也可以不用 Pi：写一张带 `## 验收` 的 issue，再打标签。
 票之间的先后用 GitHub 自带的 [issue 依赖](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-issue-dependencies)（blocked by）表示，要在打标签之前设好。
 只有仓库所有者写的 issue、由所有者打标签才会开工。
@@ -102,7 +109,7 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 | `.pi/extensions/justdoit.ts` | 入口命令 `/justdoit` 和 `/justdothem` |
 | `evidence.json` | 规则：测试命令、哪些是测试、哪些受保护 |
 | `stryker.config.json` | 变异测试配置 |
-| `.github/workflows/` | 各个 job 和各自的权限；`ship.yml` 负责重判和落地 |
+| `.github/workflows/` | 各个 job 和各自的权限；`ship.yml` 负责重判和落地，`feishu.yml` 负责飞书消息 |
 
 `src/` 和 `test/` 是试跑用的样例项目。
 
@@ -112,6 +119,7 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 
 ## 已知边界
 
+- 飞书自定义机器人只能单向发消息，批准仍要点链接到 GitHub。清单和失败原因照旧写在票里，流程要读；GitHub 自己的邮件要在 GitHub 个人设置里关。
 - 清单里的引文属实，不等于推理正确。根因和价值是否成立，要人来判断。
 - 拒绝清单时请写一句原因，没写的话失败记录里只有“没写原因”。
 - 代码保证原则和失败记录被读到、被引用，不保证模型用得对。

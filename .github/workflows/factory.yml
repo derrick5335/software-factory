@@ -200,3 +200,21 @@ jobs:
           REASON: ${{ needs.checklist.outputs.reason || needs.build.outputs.reason }}
           LABEL: factory:${{ fromJSON(needs.ticket.outputs.ticket).kind }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # Optional messages to Feishu. No job waits for them, so a failed message never stops a ticket.
+  ask:
+    needs: [ticket, checklist]
+    permissions: {}
+    uses: ./.github/workflows/feishu.yml
+    with:
+      text: "等你批准 #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+    secrets: { FEISHU_WEBHOOK: '${{ secrets.FEISHU_WEBHOOK }}' }
+
+  result:
+    needs: [ticket, ship, report]
+    if: "!cancelled() && (needs.ship.result == 'success' || needs.report.result != 'skipped')"
+    permissions: {}
+    uses: ./.github/workflows/feishu.yml
+    with:
+      text: "${{ needs.ship.result == 'success' && '已落地' || '已停下' }} #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/issues/${{ fromJSON(needs.ticket.outputs.ticket).number }}"
+    secrets: { FEISHU_WEBHOOK: '${{ secrets.FEISHU_WEBHOOK }}' }
