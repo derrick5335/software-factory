@@ -1,7 +1,8 @@
 // Turns the GitHub event into one ticket. Scheduled runs write their own ticket, from a fixed text.
-// Usage: node factory/ticket.mjs <event.json>   Appends ticket=<json> to $GITHUB_OUTPUT, or nothing when there is no work.
+// Usage: node factory/ticket.mjs <event.json>   Appends ticket=<json> and slot=<n> to $GITHUB_OUTPUT, or nothing when there is no work.
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
+import { SLOTS } from './plan.mjs'
 
 const event = JSON.parse(readFileSync(process.argv[2], 'utf8'))
 const rules = JSON.parse(readFileSync('evidence.json', 'utf8'))
@@ -31,4 +32,4 @@ if (event.issue) {
     ticket = { number: Number(r.stdout.trim().split('/').pop()), ...text, kind, contract: false, async: true }
   }
 }
-if (ticket) appendFileSync(process.env.GITHUB_OUTPUT, `ticket=${JSON.stringify(ticket)}\n`)
+if (ticket) appendFileSync(process.env.GITHUB_OUTPUT, `ticket=${JSON.stringify(ticket)}\nslot=${ticket.number % SLOTS}\n`)

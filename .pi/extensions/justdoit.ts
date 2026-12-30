@@ -45,7 +45,8 @@ export default function (pi: ExtensionAPI) {
 					: [{ n: "", title: "", body: args }];
 
 				ctx.ui.notify("正在分类和拆票…", "info");
-				const groups = await Promise.all(requests.map(async (r) => ({ n: r.n, tickets: await triage(`${r.title}\n\n${r.body}`) })));
+				const groups: { n: string; tickets: ReturnType<typeof parseTickets> }[] = [];
+				for (const r of requests) groups.push({ n: r.n, tickets: await triage(`${r.title}\n\n${r.body}`) });
 				const tickets = groups.flatMap((g) => g.tickets.map((t) => ({ ...t, from: g.n, body: g.n ? `${t.body}\n\n来自 #${g.n}` : t.body })));
 				if (!(await ctx.ui.confirm(`开工这 ${tickets.length} 张票？`, summary(tickets)))) return ctx.ui.notify("已取消，没有创建任何票", "info");
 

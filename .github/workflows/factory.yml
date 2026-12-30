@@ -44,6 +44,7 @@ jobs:
     permissions: { contents: read, issues: write }
     outputs:
       ticket: ${{ steps.ticket.outputs.ticket }}
+      slot: ${{ steps.ticket.outputs.slot }}
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
@@ -57,6 +58,8 @@ jobs:
   build:
     needs: ticket
     if: needs.ticket.outputs.ticket
+    # The model account is shared, so builds wait in a few queues. The numbers are in factory/plan.mjs.
+    concurrency: { group: 'build-${{ needs.ticket.outputs.slot }}', queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions: { contents: read }

@@ -20,8 +20,8 @@ function ticketFor(t, event, upperTest = false) {
   const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: join(dir, 'out') }
   const r = spawnSync('node', [join(here, 'ticket.mjs'), 'event'], { cwd: dir, env, encoding: 'utf8' })
   const output = existsSync(env.GITHUB_OUTPUT) ? readFileSync(env.GITHUB_OUTPUT, 'utf8') : ''
-  assert.ok(output.split('\n').length <= 2, 'one line, so issue text cannot add outputs')
-  return { status: r.status, ticket: output && JSON.parse(output.slice('ticket='.length)) }
+  if (output) assert.match(output, /^ticket=.*\nslot=\d\n$/, 'issue text cannot add outputs')
+  return { status: r.status, ticket: output && JSON.parse(output.split('\n')[0].slice('ticket='.length)) }
 }
 
 test('an issue becomes a ticket, and its text cannot inject outputs', t => {

@@ -6,7 +6,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeF
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { check } from './evidence.mjs'
-import { parsePlan, PO_PROMPT } from './plan.mjs'
+import { mapLimit, PARALLEL_DEVS, parsePlan, PO_PROMPT } from './plan.mjs'
 
 const ATTEMPTS = 3
 const [ticketPath, out] = process.argv.slice(2)
@@ -16,15 +16,17 @@ const temp = mkdtempSync(join(tmpdir(), 'factory-'))
 const sessions = join(temp, 'sessions')
 const agentDir = join(temp, 'agent')
 
+// Tokens per role: the point of the PO is to keep the expensive model's share small.
 function report() {
-  let calls = 0, input = 0, output = 0
+  const total = { po: { calls: 0, input: 0, output: 0 }, dev: { calls: 0, input: 0, output: 0 } }
   for (const file of readdirSync(sessions, { recursive: true }).filter(f => f.endsWith('.jsonl'))) {
+    const role = total[file.startsWith('po') ? 'po' : 'dev']
     for (const line of readFileSync(join(sessions, file), 'utf8').split('\n').filter(Boolean)) {
       const usage = JSON.parse(line).message?.usage
-      if (usage) { calls++; input += usage.input + usage.cacheRead + usage.cacheWrite; output += usage.output }
+      if (usage) { role.calls++; role.input += usage.input + usage.cacheRead + usage.cacheWrite; role.output += usage.output }
     }
   }
-  console.log(`USAGE calls=${calls} input=${input} output=${output} seconds=${Math.round(process.uptime())}`)
+  console.log(`USAGE ${JSON.stringify({ ...total, seconds: Math.round(process.uptime()) })}`)
 }
 const stop = message => { console.error(`STOPPED: ${message}`); report(); process.exit(1) }
 
@@ -109,7 +111,7 @@ for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
   const team = tasks.map(t => `- ${t.title}: ${t.files?.join(', ') ?? 'all files'}`).join('\n')
 
   let ignored = []
-  const patches = await Promise.all(tasks.map(async (task, i) => {
+  const patches = await mapLimit(tasks, PARALLEL_DEVS, async (task, i) => {
     const name = `dev-${attempt}-${i + 1}`
     const cwd = worktree(name, start)
     const scope = task.files ? `\n\nYou are one of ${tasks.length} developers working in parallel:\n${team}\n\nYour task: ${task.title}\n${task.instructions}\n\nYou may only touch: ${task.files.join(', ')}. Other edits are thrown away. Tests that need another developer's files can fail here; that is fine.` : ''
@@ -119,7 +121,7 @@ for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     const mine = changed.filter(f => !task.files || task.files.includes(f))
     ignored.push(...changed.filter(f => !mine.includes(f)))
     return mine.length ? git(cwd, 'diff', '--cached', '--binary', '--no-renames', start, '--', ...mine.map(f => `:(literal)${f}`)) : ''
-  }))
+  })
   // Every file has one owner, so the patches cannot conflict.
   for (const [i, patch] of patches.entries()) {
     if (!patch) continue
