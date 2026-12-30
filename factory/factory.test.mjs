@@ -253,7 +253,8 @@ test('line: the PO redoes a rejected checklist, and no Dev starts', t => {
   for (const text of ['keep it simple', 'few repairs', 'never use floats', 'rounding was wrong']) assert.ok(r.calls[0].args.at(-1).includes(text), 'code puts it in the prompt')
 })
 test('line: no valid checklist after three tries stops the line', t => {
-  const r = line(t, { po: ['{}', '{}', '{}'], dev: {} }, { checklist: true })
+  const r = line(t, { po: [JSON.stringify({ tasks: [task('PRINCIPLES.md')] }), '{}', '{}'], dev: {} }, { checklist: true })
+  assert.match(r.reason, /PRINCIPLES\.md is off limits/, 'the first reason is kept')
   assert.equal(r.status, 1)
   assert.match(r.reason, /no valid checklist[^]*rules: claim and evidence are required/)
 })

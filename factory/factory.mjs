@@ -100,6 +100,7 @@ ${ticket.body}${approved && !analyse ? `\n\n# Approved by a person. Follow it.\n
 const base = git(repo, 'rev-parse', 'HEAD').trim()
 const work = worktree('work', base)
 let feedback = ''
+const rejected = [] // every reason, not only the last one, goes into the failure record
 
 async function makePlan(attempt) {
   // The person approved these tasks, so the first attempt needs no new plan.
@@ -131,7 +132,8 @@ if (analyse) {
       process.exit(0)
     } catch (error) {
       console.log(`REJECTED: ${error.message}`)
-      if (i === ATTEMPTS) stop(`no valid checklist: ${error.message}`)
+      rejected.push(error.message.slice(0, 450))
+      if (i === ATTEMPTS) stop(`no valid checklist:\n${rejected.join('\n')}`)
       prompt = `Your checklist was rejected:\n${error.message}\nReply again with the whole JSON only.`
     }
   }
@@ -169,7 +171,8 @@ for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
   const result = check({ repo, patch: out, ticket })
   console.log(result.ok ? `PASS (${result.evidence}) devs=${tasks.length}` : `REJECTED: ${result.reason}`)
   if (result.ok) { report(); process.exit(0) }
-  if (result.needsHuman) stop('a person must decide. To accept changed behaviour, add the "contract-change" label and re-apply the factory label.')
+  rejected.push(result.reason.slice(0, 450))
+  if (result.needsHuman) stop(`a person must decide: ${rejected.at(-1)}\nTo accept changed behaviour, add the "contract-change" label and re-apply the factory label.`)
   feedback = `The checker rejected the work so far:\n${result.reason}${ignored.length ? `\nEdits outside the plan were thrown away: ${ignored.join(', ')}` : ''}\nFix it. The same rules apply.`
 }
-stop(`no evidence after ${ATTEMPTS} attempts. ${feedback}`)
+stop(`no evidence after ${ATTEMPTS} attempts:\n${rejected.join('\n')}`)
