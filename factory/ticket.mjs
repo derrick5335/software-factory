@@ -48,4 +48,4 @@ if (number) {
     ticket = { number: Number(created.split('/').pop()), ...text, kind, contract: false, async: true }
   }
 }
-if (ticket) appendFileSync(process.env.GITHUB_OUTPUT, `ticket=${JSON.stringify(ticket)}\nslot=${ticket.number % SLOTS}\nchecklist=${['fix', 'feature'].includes(ticket.kind)}\n`)
+if (ticket) appendFileSync(process.env.GITHUB_OUTPUT, `ticket=${JSON.stringify(ticket)}\nslot=${ticket.number % SLOTS}\nchecklist=${!ticket.async}\n`)

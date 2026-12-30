@@ -44,6 +44,11 @@ test('a proven feature: web pages are compared as text, and a missing ADR folder
   assert.match(md, /仓库里没有 ADR/)
   assert.equal(md.match(/^- \[x\]/gm).length, 7)
 })
+test('every other kind has a shorter checklist, and is called out', async t => {
+  const md = await judge(t, 'chore', { items: { solution: code, impact: code, lessons: past } })
+  assert.match(md, /### 做什么\n\n\[chore\] x\n\n⚠[^]*- 1 \+ 2 = 3[^]*### 怎么做/)
+  assert.doesNotMatch(await judge(t, 'fix', fix), /⚠/)
+})
 test('an existing ADR must be quoted', async t => {
   await assert.rejects(judge(t, 'feature', feature, true), /adr: claim and evidence are required/)
   assert.match(await judge(t, 'feature', withItem(feature, 'adr', e('docs/adr/1.md', 'never use floats')), true), /和现有 ADR 是否冲突\*\*：说明/)

@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { run } from './evidence.mjs'
+import { acceptance, run } from './evidence.mjs'
 
 const ADR = 'docs/adr'
 const LESSONS = { id: 'lessons', title: '过去的失败经验，这次怎么规避', ask: 'the past failure closest to this ticket, and how this work avoids repeating it. Look in AGENTS.md and in the git log, where fixes say "Kind: fix"; if none is related, quote the closest past change and say so', needs: 'history' }
@@ -14,6 +14,11 @@ const ITEMS = {
     { id: 'cause', title: '根因', ask: 'the root cause, as a chain from the symptom down to the code that causes it', needs: 'file' },
     { id: 'why', title: '为什么是根因，不是表面原因', ask: 'why this is the root cause and not a symptom: what else you suspected, and what ruled it out', needs: 'file' },
     { id: 'impact', title: '影响范围和回归风险', ask: 'what else uses this code or has the same fault, and what shows that the fix will not break it', needs: 'file' },
+    LESSONS,
+  ],
+  other: [
+    { id: 'solution', title: '做法', ask: 'what will change and why this is the simplest way' },
+    { id: 'impact', title: '影响范围和回归风险', ask: 'what uses this, and what shows that behaviour stays the same', needs: 'file' },
     LESSONS,
   ],
   feature: [
@@ -27,7 +32,7 @@ const ITEMS = {
   ],
 }
 const hasAdr = repo => existsSync(join(repo, ADR)) && readdirSync(join(repo, ADR)).some(f => f.endsWith('.md'))
-const itemsFor = (repo, kind) => ITEMS[kind].filter(i => i.needs !== 'adr' || hasAdr(repo))
+const itemsFor = (repo, kind) => (ITEMS[kind] ?? ITEMS.other).filter(i => i.needs !== 'adr' || hasAdr(repo))
 
 export const prompt = (repo, kind) => `You are the Product Owner of one ticket. Before any developer starts, a person must approve your analysis. Read the code and run it. Edits you make here are thrown away. Reply with JSON only:
 {${kind === 'fix' ? '"repro":{"file":"test/name.test.mjs","code":"..."},' : ''}"items":{${itemsFor(repo, kind).map(i => `"${i.id}":{"claim":"...","evidence":[{"source":"...","quote":"..."}]}`).join(',')}}}
@@ -107,5 +112,19 @@ export async function review({ text, repo, scratch, ticket, blob = '' }) {
   }
   if (wrong.length) throw new Error(wrong.join('\n'))
   if (ticket.kind === 'feature' && !hasAdr(repo)) out.push(`- [x] **和现有 ADR 是否冲突**：仓库里没有 ADR（\`${ADR}/\`）`)
-  return `## 开工前清单 #${ticket.number}\n\n打勾表示证据由代码核对过：引文确实在出处里，复现确实失败。结论对不对由你判断。\n\n${out.join('\n')}\n`
+  const weak = ITEMS[ticket.kind] ? '' : `\n\n⚠ \`${ticket.kind}\` 的新测试不必先失败。如果行为会变，请拒绝。`
+  return `## 开工前清单 #${ticket.number}
+
+### 做什么
+
+[${ticket.kind}] ${plain(ticket.title)}${weak}
+
+${acceptance(ticket.body).map(c => `- ${c}`).join('\n')}
+
+### 怎么做
+
+打勾表示证据由代码核对过：引文确实在出处里，复现确实失败。结论对不对由你判断。
+
+${out.join('\n')}
+`
 }

@@ -57,7 +57,7 @@ jobs:
         run: node factory/ticket.mjs "$GITHUB_EVENT_PATH"
         env: { GH_TOKEN: '${{ github.token }}' }
 
-  # 2. Fixes and features: the PO analyses, code checks the evidence. Same rights as build.
+  # 2. The PO analyses, code checks the evidence. Same rights as build. Only the weekly refactoring skips this.
   checklist:
     needs: ticket
     if: needs.ticket.outputs.checklist == 'true'

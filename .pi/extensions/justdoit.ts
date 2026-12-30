@@ -1,7 +1,7 @@
-// /justdoit <one task>, /justdothem <many>: triage, one confirmation, then the GitHub workflow takes over.
+// /justdoit <one task>, /justdothem <many>: triage and create the tickets. The person confirms once, on GitHub, before any code is written.
 import { readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { parseTickets, PROMPT, summary } from "../../factory/tickets.mjs";
+import { parseTickets, PROMPT } from "../../factory/tickets.mjs";
 
 const { providers } = JSON.parse(readFileSync(new URL("../../factory/models.json", import.meta.url), "utf8"));
 
@@ -37,7 +37,6 @@ export default function (pi: ExtensionAPI) {
 
 			const made: { number: string; id: string; line: string }[] = [];
 			try {
-				if (!ctx.hasUI) throw new Error("needs an interactive session, because a person confirms the tickets");
 				if (!args.trim()) throw new Error(`usage: /${name} <request, or issue numbers such as #12>`);
 				const issues = /^(#?\d+[\s,，]*)+$/.test(args.trim()) ? [...new Set(args.match(/\d+/g)!.map(Number))] : [];
 				if (!many && issues.length > 1) throw new Error("一次只做一个任务，多张票请用 /justdothem");
@@ -47,7 +46,6 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("正在分类…", "info");
 				const tickets = await triage(request, issues);
 				if (!many && tickets.length > 1) throw new Error(`这是 ${tickets.length} 个任务，请用 /justdothem，或只留一个：\n${tickets.map((t) => `[${t.kind}] ${t.title}`).join("\n")}`);
-				if (!(await ctx.ui.confirm(`开工这 ${tickets.length} 张票？`, summary(tickets)))) return ctx.ui.notify("已取消，没有创建任何票", "info");
 
 				// Labels come last: a label starts the factory, and by then every dependency must be in place.
 				const api = "repos/{owner}/{repo}/issues";
@@ -59,7 +57,7 @@ export default function (pi: ExtensionAPI) {
 					for (const k of t.after) await gh("api", `${api}/${made[i].number}/dependencies/blocked_by`, "-F", `issue_id=${made[k - 1].id}`);
 				for (const [i, t] of tickets.entries()) await gh("issue", "edit", made[i].number, "--add-label", `factory:${t.kind}`);
 				for (const n of issues) await gh("issue", "close", `${n}`, "--comment", `已转成工厂的票：\n${made.filter((_, i) => tickets[i].from === n).map((m) => m.line).join("\n")}`);
-				ctx.ui.notify(`已开工。fix 和 feature 会先出清单，等你在 GitHub 上批准：\n${made.map((m) => m.line).join("\n")}`, "info");
+				ctx.ui.notify(`已建票。每张票会先出一份清单，等你在 GitHub 上批准后才动手：\n${made.map((m) => m.line).join("\n")}`, "info");
 			} catch (error) {
 				ctx.ui.notify(`${name}: ${(error as Error).message}${made.length ? `\n已经创建的票（没有 factory 标签的不会开工）：\n${made.map((m) => m.line).join("\n")}` : ""}`, "error");
 			}

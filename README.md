@@ -5,9 +5,9 @@
 ```
 /justdoit   一个任务
 /justdothem 多个任务：Orchestrator（代码）按依赖放行，互不相关的票并行，每张票一个 PO
-  → 分类、拆票、排依赖，人确认做什么
-  → checklist  fix 和 feature：PO 先分析，每项附证据，代码核对证据                    （同 build）
-  → approve    人看清单，批准后才动手                                               （无模型 key）
+  → 分类、拆票、排依赖，建票
+  → checklist  PO 先分析，每项附证据，代码核对证据                                （同 build）
+  → approve    人只在这里确认一次：做什么，怎么做。批准后才动手                    （无模型 key）
   → build   PO 拆任务，代码查文件不重叠，Dev 并行写；检查不过就带着原因重做，最多 3 次  （有模型 key，无 GitHub 写权限）
   → ship    排队，一次一张
       verify  在干净机器上，用最新 main 和它的检查器重判                              （无 key，无写权限）
@@ -15,7 +15,7 @@
   → next    放行在等这张票的票
   → report  任何一步失败：在 issue 里留下原因链接，main 不变
 
-每周两次，代码自己开票，走同一条线：
+每周两次，代码自己开票，走同一条线，不用人批准：
   周一  用例重构：把上层用例移到下层
   周四  代码重构：缩减产品代码
 ```
@@ -37,7 +37,7 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 /justdothem #12 #13
 ```
 
-模型负责分类，人在确认框里拍板。也可以不用 Pi：写一张带 `## 验收` 的 issue，再打标签。
+也可以不用 Pi：写一张带 `## 验收` 的 issue，再打标签。
 票之间的先后用 GitHub 自带的 [issue 依赖](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-issue-dependencies)（blocked by）表示，要在打标签之前设好。
 只有仓库所有者写的 issue、由所有者打标签才会开工。
 
@@ -55,7 +55,9 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 | | 和现有 ADR 是否冲突（引用 `docs/adr/`，没有就注明） |
 | | 过去的失败经验（引用提交历史或 `AGENTS.md`） |
 
-清单在运行页面上，点 Review deployments 批准或拒绝。拒绝后改票的正文，重新打标签即可重做。批准过的清单会留在票里。
+其他类型只有三项：做法、影响范围和回归风险、过去的失败经验。
+
+清单在运行页面上，点 Review deployments 批准或拒绝。清单开头列出类型和验收，分错或拆错也在这里拒绝。拒绝后改票的正文，重新打标签即可重做。批准过的清单会留在票里。
 
 ## 门禁
 
@@ -109,5 +111,6 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 - 前一张票失败或被手动关闭时，等它的票不会自动开工。前一张重新落地后会继续；或者删掉依赖，重新打标签。
 - 依赖由模型提议，漏掉时，后一张票会因为缺代码而失败，main 不变。
 - 补丁和新的 main 冲突时会停下，重新打标签即可重做。
-- 分类由模型做，可能分错。`refactor`、`test-refactor`、`chore` 的新测试不必先失败，确认框会单独提醒。
+- 分类由模型做，可能分错。`refactor`、`test-refactor`、`chore` 的新测试不必先失败，清单会单独提醒。
+- `/justdothem #12` 会让模型先读那张票，再由人批准。别人写的 issue 要自己先看过再交给它。
 - 重构时删掉的断言，只有让某个变异不再被测出时才会被发现。

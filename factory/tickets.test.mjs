@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseTickets, summary } from './tickets.mjs'
+import { parseTickets } from './tickets.mjs'
 
 const ticket = { kind: 'fix', title: 'a\nb', body: 'why', acceptance: ['1 -> 2'] }
 const reply = (...tickets) => '```json\n' + JSON.stringify({ tickets }) + '\n```'
@@ -20,15 +20,9 @@ for (const [name, text] of [
   ['an empty title', reply({ ...ticket, title: ' ' })],
 ]) test(`rejects ${name}`, () => assert.throws(() => parseTickets(text)))
 
-test('kinds without a red test are called out before the person confirms', () => {
-  assert.doesNotMatch(summary(parseTickets(reply(ticket))), /⚠/)
-  for (const kind of ['refactor', 'test-refactor', 'chore']) assert.match(summary(parseTickets(reply({ ...ticket, kind }))), /⚠/)
-})
-
-test('a ticket can wait for earlier ones, and the person sees it', () => {
+test('a ticket can wait for earlier ones', () => {
   const r = parseTickets(reply(ticket, ticket, { ...ticket, after: [1, 2, 1] }))
   assert.deepEqual(r.map(t => t.after), [[], [], [1, 2]])
-  assert.match(summary(r), /^3\. .*等第 1、2 张落地/m)
 })
 test('every source issue needs a ticket, and every ticket a source issue', () => {
   const from = n => ({ ...ticket, from: n })

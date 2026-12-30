@@ -41,11 +41,3 @@ export function parseTickets(text, issues = []) {
   if (missing.length) throw new Error(`no ticket for issue ${missing.join(', ')}`)
   return parsed
 }
-
-/** What the person sees before anything starts. Kinds that need no red test are called out. */
-export function summary(tickets) {
-  return tickets.map((t, i) => {
-    const strong = t.kind === 'fix' || t.kind === 'feature'
-    return `${i + 1}. [${t.kind}] ${t.title}${t.after.length ? `（等第 ${t.after.join('、')} 张落地）` : ''}${strong ? '' : '\n   ⚠ 这一类的新测试不必先失败。如果行为会变，请选否。'}\n${t.body.replace(/^/gm, '   ')}`
-  }).join('\n\n')
-}
