@@ -14,10 +14,12 @@ const e = (source, quote) => ({ claim: '说明', evidence: [{ source, quote }] }
 const code = e('src/add.mjs', '(a, b) => a * b')
 const past = e('history', 'first commit')
 const repro = expected => ({ file: 'test/new.test.mjs', code: `import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { add } from '../src/add.mjs'\ntest('adds', () => assert.equal(add(1, 2), ${expected}))\n` })
-const fix = { repro: repro(3), items: { cause: code, why: code, impact: code, lessons: past } }
-const feature = { items: { value: e('ticket', '收银员算错钱'), solution: code, simplest: code, practice: e('https://docs.example/add', 'a < b is "fine"'), data: code, lessons: past } }
+const tasks = [{ title: '修正 add', files: ['src/add.mjs', 'test/new.test.mjs'], instructions: 'use +' }]
+const fix = { tasks, repro: repro(3), items: { cause: code, why: code, impact: code, lessons: past } }
+const feature = { tasks, items: { value: e('ticket', '收银员算错钱'), simplest: code, practice: e('https://docs.example/add', 'a < b is "fine"'), data: { claim: '不改', evidence: [] }, lessons: past } }
 
-async function judge(t, kind, answer, adr) {
+const judge = async (...args) => (await answerOf(...args)).markdown
+async function answerOf(t, kind, answer, adr) {
   const root = mkdtempSync(join(tmpdir(), 'checklist-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   t.mock.method(globalThis, 'fetch', async url => url.endsWith('/add')
@@ -29,7 +31,7 @@ async function judge(t, kind, answer, adr) {
   if (adr) { mkdirSync(join(repo, 'docs/adr'), { recursive: true }); writeFileSync(join(repo, 'docs/adr/1.md'), 'We never use floats.') }
   for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'first commit']]) assert.equal(spawnSync('git', args, { cwd: repo }).status, 0)
   cpSync(repo, join(root, 'scratch'), { recursive: true })
-  return review({ text: `\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``, repo, scratch: join(root, 'scratch'), ticket: { number: 7, kind, title: 'x', body }, blob: 'https://h/blob/sha' })
+  return review({ isProtected: f => f.startsWith('factory/'), text: `\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``, repo, scratch: join(root, 'scratch'), ticket: { number: 7, kind, title: 'x', body }, blob: 'https://h/blob/sha' })
 }
 const withItem = (answer, id, item) => ({ ...answer, items: { ...answer.items, [id]: item } })
 
@@ -39,13 +41,19 @@ test('a proven fix: the bug is reproduced and every quote is found', async t => 
   assert.match(md, /\[src\/add\.mjs:1\]\(https:\/\/h\/blob\/sha\/src\/add\.mjs#L1\)/)
   assert.equal(md.match(/^- \[x\]/gm).length, 5)
 })
-test('a proven feature: web pages are compared as text, and a missing ADR folder is stated', async t => {
+test('a proven feature: web pages are compared as text, and a missing ADR folder is stated, and an unproven claim stays unticked', async t => {
   const md = await judge(t, 'feature', feature)
   assert.match(md, /仓库里没有 ADR/)
-  assert.equal(md.match(/^- \[x\]/gm).length, 7)
+  assert.equal(md.match(/^- \[x\]/gm).length, 5)
+  assert.match(md, /- \[ \] \*\*是否改数据库\*\*：不改/)
+})
+test('the person approves the exact tasks that the Devs get', async t => {
+  const r = await answerOf(t, 'fix', fix)
+  assert.deepEqual(r.tasks, tasks)
+  assert.match(r.markdown, /### 怎么做\n\n- 修正 add（`src\/add\.mjs`、`test\/new\.test\.mjs`）：use \+/)
 })
 test('every other kind has a shorter checklist, and is called out', async t => {
-  const md = await judge(t, 'chore', { items: { solution: code, impact: code, lessons: past } })
+  const md = await judge(t, 'chore', { tasks, items: { impact: code, lessons: past } })
   assert.match(md, /### 做什么\n\n\[chore\] x\n\n⚠[^]*- 1 \+ 2 = 3[^]*### 怎么做/)
   assert.doesNotMatch(await judge(t, 'fix', fix), /⚠/)
 })
@@ -57,7 +65,9 @@ for (const [name, kind, answer, reason] of [
   ['a bug that does not reproduce', 'fix', { ...fix, repro: repro(2) }, /does not reproduce/],
   ['a reproduction that crashes', 'fix', { ...fix, repro: { ...repro(3), code: 'nonsense(' } }, /crashes instead/],
   ['a reproduction outside the tests', 'fix', { ...fix, repro: { ...repro(3), file: 'test/../src/x.test.mjs' } }, /must be a new test file/],
-  ['no reproduction', 'fix', { items: fix.items }, /repro: file and code are required/],
+  ['a plan that touches the factory', 'fix', { ...fix, tasks: [{ ...tasks[0], files: ['factory/x.mjs'] }] }, /off limits/],
+  ['no plan', 'feature', { items: feature.items }, /"tasks" must hold/],
+  ['no reproduction', 'fix', { tasks, items: fix.items }, /repro: file and code are required/],
   ['an invented quote', 'fix', withItem(fix, 'cause', e('src/add.mjs', 'return a - b')), /cause: .*not in the source/],
   ['a file that does not exist', 'fix', withItem(fix, 'cause', e('src/no.mjs', 'return a - b')), /no such file/],
   ['a trivial quote', 'fix', withItem(fix, 'cause', e('src/add.mjs', '=>')), /at least 6 characters/],

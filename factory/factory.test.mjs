@@ -142,7 +142,7 @@ test('a person can approve a contract change', t => {
 })
 
 // The whole line, with a scripted stand-in for Pi: { po: [reply per call], dev: { 'attempt-task': files } }
-function line(t, script, { contract = false, body = '## 验收\n- 1 + 2 = 3', po = true, checklist = false, approved } = {}) {
+function line(t, script, { contract = false, body = '## 验收\n- 1 + 2 = 3', checklist = false, approved } = {}) {
   const { root, repo } = repository(t)
   const bin = join(root, 'pi')
   const log = join(root, 'log')
@@ -165,10 +165,10 @@ else {
   const ticket = join(root, 'ticket.json')
   writeFileSync(ticket, JSON.stringify({ number: 7, title: 'add is wrong', body, kind: 'fix', contract, async: false }))
   const patch = join(root, 'out.patch')
-  const env = { ...process.env, PI_BIN: bin, PO_MODEL: po ? 'x/po' : '', DEV_MODEL: 'x/dev', PI_API_KEY: 'k', GITHUB_TOKEN: 'secret' }
-  const extra = approved ? [join(root, 'approved.md')] : []
-  if (approved) writeFileSync(extra[0], approved)
-  const r = spawnSync('node', ['factory/factory.mjs', ...(checklist ? ['--checklist'] : []), ticket, patch, ...extra], { cwd: repo, env, encoding: 'utf8' })
+  const env = { ...process.env, PI_BIN: bin, PO_MODEL: 'x/po', DEV_MODEL: 'x/dev', PI_API_KEY: 'k', GITHUB_TOKEN: 'secret' }
+  const extra = approved || checklist ? [join(root, 'approved.md'), join(root, 'tasks.json')] : []
+  if (approved) { writeFileSync(extra[0], 'use addition'); writeFileSync(extra[1], JSON.stringify(approved)) }
+  const r = spawnSync('node', ['factory/factory.mjs', ...(checklist ? ['--checklist'] : []), ticket, patch, ...(checklist ? extra.slice(1) : extra)], { cwd: repo, env, encoding: 'utf8' })
   const calls = readdirSync(log).map(f => JSON.parse(readFileSync(join(log, f), 'utf8'))).sort((a, b) => a.at - b.at)
   return { status: r.status, output: r.stdout + r.stderr, calls, devs: calls.filter(c => c.name !== 'po'), patch: () => readFileSync(patch, 'utf8') }
 }
@@ -212,11 +212,6 @@ test('line: stops after three invalid plans', t => {
   assert.equal(r.status, 1)
   assert.equal(r.devs.length, 0)
 })
-test('line: without a PO model, one Dev takes the whole ticket', t => {
-  const r = line(t, { po: [], dev: { '1-1': { ...SRC, ...TEST } } }, { po: false })
-  assert.equal(r.status, 0, r.output)
-  assert.equal(r.calls.length, 1)
-})
 test('line: a contract change goes to a person at once', t => {
   const script = { po: [[task('src/add.mjs', 'test/add.test.mjs')]], dev: { '1-1': { 'src/add.mjs': MINUS, 'test/add.test.mjs': ZERO } } }
   const r = line(t, script)
@@ -238,19 +233,21 @@ test('line: a ticket without acceptance criteria never reaches a model', t => {
 
 const quote = (source, text) => ({ claim: 'c', evidence: [{ source, quote: text }] })
 const code = quote('src/add.mjs', '(a, b) => a * b')
-const checklist = JSON.stringify({ repro: { file: 'test/new.test.mjs', code: PROOF }, items: { cause: code, why: code, impact: code, lessons: quote('history', 'commit base') } })
+const checklist = JSON.stringify({ tasks: [{ title: 't', files: ['src/add.mjs'], instructions: 'i' }], repro: { file: 'test/new.test.mjs', code: PROOF }, items: { cause: code, why: code, impact: code, lessons: quote('history', 'commit base') } })
 test('line: the PO redoes a rejected checklist, and no Dev starts', t => {
   const r = line(t, { po: ['{}', checklist], dev: {} }, { checklist: true })
   assert.equal(r.status, 0, r.output)
-  assert.match(r.calls[1].args.at(-1), /checklist was rejected:\nrepro: file and code/)
+  assert.match(r.calls[1].args.at(-1), /checklist was rejected:\n[^]*repro: file and code/)
   assert.equal(r.devs.length, 0)
   assert.match(r.patch(), /已复现/)
 })
 test('line: no valid checklist after three tries stops the line', t => {
   assert.equal(line(t, { po: ['{}', '{}', '{}'], dev: {} }, { checklist: true }).status, 1)
 })
-test('line: PO and Devs see the approved checklist', t => {
-  const r = line(t, { po: [[task('src/add.mjs', 'test/new.test.mjs')]], dev: { '1-1': { ...SRC, ...TEST } } }, { approved: 'use addition' })
+test('line: the approved tasks go straight to the Devs, and the PO returns only after a rejection', t => {
+  const r = line(t, { po: [[task('test/new.test.mjs')]], dev: { '1-1': SRC, '2-1': TEST } }, { approved: [task('src/add.mjs')] })
   assert.equal(r.status, 0, r.output)
+  assert.deepEqual(r.calls.map(c => c.name), ['dev-1-1', 'po', 'dev-2-1'])
   for (const c of r.calls) assert.match(c.args.at(-1), /Approved by a person[^]*use addition/)
+  assert.match(r.calls[1].args.at(-1), /Reply with JSON only[^]*every ticket leaves a test/)
 })

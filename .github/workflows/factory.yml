@@ -12,7 +12,6 @@ on:
       ticket: { type: string, description: 'Issue number, used by the next job' }
   push:
     branches: [main]
-  pull_request:
 
 permissions: {}
 
@@ -21,9 +20,9 @@ concurrency:
   queue: max
 
 jobs:
-  # Pushes and PRs: the factory's own tests, including the bad samples.
+  # Pushes: the factory's own tests, including the bad samples.
   test:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: { contents: read }
@@ -73,7 +72,7 @@ jobs:
       - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
       - run: |
           printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
-          node factory/factory.mjs --checklist "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/checklist.md"
+          node factory/factory.mjs --checklist "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/checklist.md" "$RUNNER_TEMP/tasks.json"
           cat "$RUNNER_TEMP/checklist.md" >> "$GITHUB_STEP_SUMMARY"
         env:
           TICKET: ${{ needs.ticket.outputs.ticket }}
@@ -81,7 +80,12 @@ jobs:
           DEV_MODEL: glm/glm-5.3-flash
           PI_API_KEY: ${{ secrets.PI_API_KEY }}
       - uses: actions/upload-artifact@v7
-        with: { name: checklist, path: '${{ runner.temp }}/checklist.md', if-no-files-found: error }
+        with:
+          name: checklist
+          path: |
+            ${{ runner.temp }}/checklist.md
+            ${{ runner.temp }}/tasks.json
+          if-no-files-found: error
 
   # 3. GitHub holds this job until the owner approves. An environment without reviewers holds nothing, so look for the approval itself.
   approve:
@@ -102,7 +106,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ISSUE: ${{ fromJSON(needs.ticket.outputs.ticket).number }}
 
-  # 4. The PO plans, the Devs edit files. Holds the model key, cannot write to GitHub.
+  # 4. The Devs carry out the approved tasks; the PO plans again only after a rejection. Holds the model key, cannot write to GitHub.
   # The explicit conditions from here on: a skipped checklist would otherwise skip every later job too.
   build:
     needs: [ticket, checklist, approve]
@@ -123,10 +127,10 @@ jobs:
       - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
       - run: |
           printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
-          node factory/factory.mjs "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/change.patch" ${CHECKLIST:+"$CHECKLIST"}
+          node factory/factory.mjs "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/change.patch" ${APPROVED:+"$APPROVED/checklist.md" "$APPROVED/tasks.json"}
         env:
           TICKET: ${{ needs.ticket.outputs.ticket }}
-          CHECKLIST: ${{ needs.ticket.outputs.checklist == 'true' && format('{0}/checklist.md', runner.temp) || '' }}
+          APPROVED: ${{ needs.ticket.outputs.checklist == 'true' && runner.temp || '' }}
           PO_MODEL: glm/glm-5.3-flash
           DEV_MODEL: glm/glm-5.3-flash
           PI_API_KEY: ${{ secrets.PI_API_KEY }}

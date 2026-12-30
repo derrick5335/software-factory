@@ -6,13 +6,17 @@ export const MAX_TASKS = 8
 export const SLOTS = 2
 export const PARALLEL_DEVS = 2
 
-export const PO_PROMPT = `You are the Product Owner of one ticket. Read the code, then split the work for developers who run in parallel and cannot see each other's edits. Do not write code. Reply with JSON only:
-{"tasks":[{"title":"...","files":["path/to/file"],"instructions":"..."}]}
-
+export const TASKS = '"tasks":[{"title":"...","files":["path/to/file"],"instructions":"..."}]'
+export const TASK_RULES = `tasks split the work for developers who run in parallel and cannot see each other's edits.
 - files: every file the task may create, change or delete. No file may appear in two tasks.
 - Prefer one task. Split only when parts are truly independent, at most ${MAX_TASKS} tasks.
 - instructions: what to do, with exact names, signatures and expected values, so that the parts fit together.
 - Include the tests the ticket needs. A test and the code it covers may be in different tasks.`
+
+export const PO_PROMPT = `You are the Product Owner of one ticket. Read the code. Do not write code. Reply with JSON only:
+{${TASKS}}
+
+${TASK_RULES}`
 
 /** Returns the tasks, or throws an error that can be fed back to the PO. */
 export function parsePlan(text, isProtected) {

@@ -1,7 +1,7 @@
 // Line: ticket -> PO plans -> Devs edit in parallel -> judge -> patch. Models only plan and edit files; every step is decided here.
-// Usage: node factory/factory.mjs <ticket.json> <out.patch> [approved checklist.md]
-//        node factory/factory.mjs --checklist <ticket.json> <out.md>   the PO analyses, nobody edits
-// env: PI_API_KEY, DEV_MODEL, PO_MODEL (leave PO_MODEL empty to let a single Dev take the whole ticket), PI_BIN
+// Usage: node factory/factory.mjs <ticket.json> <out.patch> [<approved checklist.md> <its tasks.json>]
+//        node factory/factory.mjs --checklist <ticket.json> <out.md> <tasks.json>   the PO analyses, nobody edits
+// env: PI_API_KEY, DEV_MODEL, PO_MODEL, PI_BIN
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,7 @@ import { mapLimit, PARALLEL_DEVS, parsePlan, PO_PROMPT } from './plan.mjs'
 
 const ATTEMPTS = 3
 const analyse = process.argv[2] === '--checklist'
-const [ticketPath, out, approved] = process.argv.slice(analyse ? 3 : 2)
+const [ticketPath, out, approved, approvedTasks] = process.argv.slice(analyse ? 3 : 2)
 const { PO_MODEL, DEV_MODEL, PI_API_KEY, PI_BIN = 'pi', PATH, HOME } = process.env
 const repo = process.cwd()
 const temp = mkdtempSync(join(tmpdir(), 'factory-'))
@@ -42,7 +42,7 @@ const ticket = JSON.parse(readFileSync(ticketPath, 'utf8'))
 const isProtected = file => new RegExp(JSON.parse(readFileSync(join(repo, 'evidence.json'), 'utf8')).protected).test(file)
 const cases = acceptance(ticket.body ?? '')
 if (!cases.length) stop('the issue has no list of cases under "## 验收" (or "## Acceptance")')
-if (!DEV_MODEL || !PI_API_KEY) stop('DEV_MODEL and PI_API_KEY must be set')
+if (!PO_MODEL || !DEV_MODEL || !PI_API_KEY) stop('PO_MODEL, DEV_MODEL and PI_API_KEY must be set')
 
 const git = (cwd, ...args) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 })
@@ -89,17 +89,19 @@ Test rules are in evidence.json. These files are off limits: evidence.json, AGEN
 
 # ${ticket.title}
 
-${ticket.body}${approved ? `\n\n# Approved by a person. Follow it.\n\n${readFileSync(approved, 'utf8')}` : ''}`
+${ticket.body}${approved && !analyse ? `\n\n# Approved by a person. Follow it.\n\n${readFileSync(approved, 'utf8')}` : ''}`
 
 const base = git(repo, 'rev-parse', 'HEAD').trim()
 const work = worktree('work', base)
 let feedback = ''
 
 async function makePlan(attempt) {
-  if (!PO_MODEL) return [{ title: 'the whole ticket', instructions: '' }]
-  let prompt = attempt === 1 ? `${PO_PROMPT}\n\n${brief}` : `${feedback}\n\nEarlier edits are already in the directory. Plan only what is still needed, in the same JSON format.`
+  // The person approved these tasks, so the first attempt needs no new plan.
+  if (attempt === 1 && approvedTasks) return JSON.parse(readFileSync(approvedTasks, 'utf8'))
+  let prompt = `${PO_PROMPT}\n\n${brief}`
+  if (attempt > 1) prompt += `\n\n${feedback}\n\nEarlier edits are already in the directory. Plan only what is still needed.`
   for (let i = 1; ; i++) {
-    const reply = await pi({ name: 'po', model: PO_MODEL, cwd: work, prompt, resume: attempt > 1 || i > 1, tools: ['--tools', 'read,grep,find,ls'] })
+    const reply = await pi({ name: 'po', model: PO_MODEL, cwd: work, prompt, resume: i > 1, tools: ['--tools', 'read,grep,find,ls'] })
     try {
       return parsePlan(reply, isProtected)
     } catch (error) {
@@ -111,11 +113,13 @@ async function makePlan(attempt) {
 
 if (analyse) {
   const { GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env
-  let prompt = `${checklistPrompt(repo, ticket.kind)}\n\n# #${ticket.number} ${ticket.title}\n\n${ticket.body}`
+  let prompt = `${checklistPrompt(repo, ticket.kind)}\n\n${brief}`
   for (let i = 1; ; i++) {
-    const text = await pi({ name: 'po', model: PO_MODEL || DEV_MODEL, cwd: work, prompt, resume: i > 1 })
+    const text = await pi({ name: 'po', model: PO_MODEL, cwd: work, prompt, resume: i > 1 })
     try {
-      writeFileSync(out, await review({ text, repo, scratch: worktree(`repro-${i}`, base), ticket, blob: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${base}` }))
+      const { markdown, tasks } = await review({ text, repo, isProtected, scratch: worktree(`repro-${i}`, base), ticket, blob: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${base}` })
+      writeFileSync(out, markdown)
+      writeFileSync(approved, JSON.stringify(tasks))
       report()
       process.exit(0)
     } catch (error) {
@@ -132,17 +136,17 @@ for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
   git(work, 'add', '-A')
   git(work, '-c', 'user.name=factory', '-c', 'user.email=factory@localhost', 'commit', '--quiet', '--allow-empty', '--no-verify', '-m', `attempt ${attempt}`)
   const start = git(work, 'rev-parse', 'HEAD').trim()
-  const team = tasks.map(t => `- ${t.title}: ${t.files?.join(', ') ?? 'all files'}`).join('\n')
+  const team = tasks.map(t => `- ${t.title}: ${t.files.join(', ')}`).join('\n')
 
   let ignored = []
   const patches = await mapLimit(tasks, PARALLEL_DEVS, async (task, i) => {
     const name = `dev-${attempt}-${i + 1}`
     const cwd = worktree(name, start)
-    const scope = task.files ? `\n\nYou are one of ${tasks.length} developers working in parallel:\n${team}\n\nYour task: ${task.title}\n${task.instructions}\n\nYou may only touch: ${task.files.join(', ')}. Other edits are thrown away. Tests that need another developer's files can fail here; that is fine.` : ''
+    const scope = `\n\nYou are one of ${tasks.length} developers working in parallel:\n${team}\n\nYour task: ${task.title}\n${task.instructions}\n\nYou may only touch: ${task.files.join(', ')}. Other edits are thrown away. Tests that need another developer's files can fail here; that is fine.`
     await pi({ name, model: DEV_MODEL, cwd, prompt: `Do this work by editing files in the current directory. Do not commit.\n${brief}${scope}${feedback && `\n\n${feedback}`}` })
     git(cwd, 'add', '-A')
     const changed = git(cwd, 'diff', '--cached', '--no-renames', '--name-only', '-z', start).split('\0').filter(Boolean)
-    const mine = changed.filter(f => !task.files || task.files.includes(f))
+    const mine = changed.filter(f => task.files.includes(f))
     ignored.push(...changed.filter(f => !mine.includes(f)))
     return mine.length ? git(cwd, 'diff', '--cached', '--binary', '--no-renames', start, '--', ...mine.map(f => `:(literal)${f}`)) : ''
   })
