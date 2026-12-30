@@ -31,6 +31,8 @@ const stop = message => { console.error(`STOPPED: ${message}`); report(); proces
 mkdirSync(sessions)
 mkdirSync(agentDir)
 copyFileSync(join(repo, 'factory', 'models.json'), join(agentDir, 'models.json'))
+// Many Devs share one account, so a rate limit is normal: back off for up to about five minutes.
+writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ retry: { maxRetries: 8, baseDelayMs: 2000, maxAgentDelayMs: 60000 } }))
 const ticket = JSON.parse(readFileSync(ticketPath, 'utf8'))
 const isProtected = file => new RegExp(JSON.parse(readFileSync(join(repo, 'evidence.json'), 'utf8')).protected).test(file)
 if (!/^#+\s*(验收|acceptance)/im.test(ticket.body ?? '')) stop('the issue has no "## 验收" (or "## Acceptance") section')
