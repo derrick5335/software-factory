@@ -49,11 +49,13 @@ jobs:
       checklist: ${{ steps.ticket.outputs.checklist }}
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false }
+        with: { fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - id: ticket
-        run: node factory/ticket.mjs "$GITHUB_EVENT_PATH"
+        run: |
+          node factory/ticket.mjs "$GITHUB_EVENT_PATH"
+          node factory/goals.mjs >> "$GITHUB_STEP_SUMMARY"
         env: { GH_TOKEN: '${{ github.token }}' }
 
   # 2. The PO analyses, code checks the evidence. Same rights as build. Only the weekly refactoring skips this.
@@ -63,16 +65,25 @@ jobs:
     concurrency: { group: 'build-${{ needs.ticket.outputs.slot }}', queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions: { contents: read }
+    permissions: { contents: read, issues: read }
+    outputs:
+      reason: ${{ steps.pi.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
         with: { ref: main, fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
+      # Past failures: what the report job wrote, newest first. Only this step has the token.
       - run: |
+          gh api --paginate "repos/$GH_REPO/issues/comments?per_page=100&sort=created&direction=desc" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("Stopped"))) | "#\(.issue_url | split("/") | last) \(.body)\n"' > "$RUNNER_TEMP/lessons.txt"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - id: pi
+        run: |
           printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
-          node factory/factory.mjs --checklist "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/checklist.md" "$RUNNER_TEMP/tasks.json"
+          node factory/factory.mjs --checklist "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/checklist.md" "$RUNNER_TEMP/tasks.json" "$RUNNER_TEMP/lessons.txt"
           cat "$RUNNER_TEMP/checklist.md" >> "$GITHUB_STEP_SUMMARY"
         env:
           TICKET: ${{ needs.ticket.outputs.ticket }}
@@ -116,6 +127,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions: { contents: read }
+    outputs:
+      reason: ${{ steps.pi.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
         with: { ref: main, persist-credentials: false }
@@ -125,7 +138,8 @@ jobs:
         uses: actions/download-artifact@v8
         with: { name: checklist, path: '${{ runner.temp }}' }
       - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
-      - run: |
+      - id: pi
+        run: |
           printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
           node factory/factory.mjs "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/change.patch" ${APPROVED:+"$APPROVED/checklist.md" "$APPROVED/tasks.json"}
         env:
@@ -164,15 +178,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ISSUE: ${{ fromJSON(needs.ticket.outputs.ticket).number }}
 
-  # Anything red above: hand the ticket back to a person. A scheduled ticket is closed; the next run writes a new one.
+  # Anything red above: write down why, and hand the ticket back to a person. The next checklist has to quote these reasons. A scheduled ticket is closed; the next run writes a new one.
   report:
     needs: [ticket, checklist, approve, build, ship]
     if: failure() && needs.ticket.outputs.ticket
     runs-on: ubuntu-latest
-    permissions: { issues: write }
+    permissions: { actions: read, issues: write }
     steps:
       - run: |
-          gh issue comment "$ISSUE" --body "Stopped, main is unchanged. Reason: $RUN"
+          rejected=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" --jq '.[] | select(.state == "rejected") | "清单被人拒绝：" + (if .comment == "" then "没写原因" else .comment end)')
+          reason=$(jq -r . <<< "${REASON:-null}")
+          [ "$reason" != null ] || reason=${rejected:-见运行日志}
+          printf 'Stopped, main is unchanged. Run: %s\n\n````\n%s\n````\n' "$RUN" "$reason" | gh issue comment "$ISSUE" --body-file -
           if [ "$ASYNC" = true ]; then gh issue close "$ISSUE" --reason 'not planned'
           else gh issue edit "$ISSUE" --remove-label "$LABEL"; fi
         env:
@@ -180,5 +197,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ISSUE: ${{ fromJSON(needs.ticket.outputs.ticket).number }}
           ASYNC: ${{ fromJSON(needs.ticket.outputs.ticket).async }}
+          REASON: ${{ needs.checklist.outputs.reason || needs.build.outputs.reason }}
           LABEL: factory:${{ fromJSON(needs.ticket.outputs.ticket).kind }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

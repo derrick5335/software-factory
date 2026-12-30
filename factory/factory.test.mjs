@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,7 +31,7 @@ function repository(t) {
   const rules = JSON.parse(readFileSync(join(repo, 'evidence.json'), 'utf8'))
   rules.mutation = { run: [['node', 'mutate.mjs']], report: 'report.json' }
   write(repo, {
-    'src/add.mjs': BUG, 'test/add.test.mjs': OLD, 'evidence.json': JSON.stringify(rules),
+    'src/add.mjs': BUG, 'test/add.test.mjs': OLD, 'PRINCIPLES.md': 'keep it simple\n', 'GOALS.md': 'few repairs\n', 'docs/adr/1.md': 'never use floats\n', 'evidence.json': JSON.stringify(rules),
     'mutate.mjs': `import { spawnSync } from 'node:child_process'; import { writeFileSync } from 'node:fs'
 const n = Number(spawnSync('git', ['grep', '-c', 'UNDETECTED', '--', 'test'], { encoding: 'utf8' }).stdout.split(':').pop() || 0)
 writeFileSync('report.json', JSON.stringify({ files: { a: { mutants: Array(n).fill({ status: 'Survived' }) } } }))`,
@@ -84,6 +84,12 @@ const cases = [
   ['fix that extends an old test file', 'fix', { 'src/add.mjs': FIXED, 'test/add.test.mjs': OLD + PROOF.split('\n').slice(3).join('\n') }, 'strong'],
   ['patch that edits the checker', 'fix', { 'src/add.mjs': FIXED, 'test/new.test.mjs': PROOF, 'factory/evidence.mjs': 'process.exit(0)\n' }, /protected files changed: factory\/evidence.mjs/],
   ['patch that edits the rules', 'chore', { 'evidence.json': '{}' }, /protected files changed/],
+  ['patch that edits the principles', 'chore', { 'PRINCIPLES.md': 'x' }, /protected files changed: PRINCIPLES.md/],
+  ['patch that edits the goals', 'chore', { 'GOALS.md': 'x' }, /protected files changed: GOALS.md/],
+  ['patch that adds a decision', 'chore', { 'docs/adr/2.md': '## 结论\n## 证据\n## 何时推翻\n', 'test/new.test.mjs': SAME }, 'green'],
+  ['patch that adds a decision without evidence', 'chore', { 'docs/adr/2.md': '## 结论\n' }, /lacks ## 证据, ## 何时推翻/],
+  ['patch that rewrites a decision', 'chore', { 'docs/adr/1.md': 'x' }, /recorded decision cannot be changed/],
+  ['patch that deletes a decision', 'chore', { 'docs/adr/1.md': null }, /recorded decision cannot be changed/],
   ['patch that edits a workflow', 'chore', { '.github/workflows/x.yml': 'on: push\n' }, /protected files changed/],
   ['patch that edits the dependencies', 'chore', { 'package.json': '{}' }, /protected files changed/],
   ['feature in a new module', 'feature', { 'src/sub.mjs': 'export const sub = (a, b) => a - b\n', 'test/sub.test.mjs': spec(`import { sub } from '../src/sub.mjs'\ntest('s (#7.1)', () => assert.equal(sub(3, 1), 2))`) }, 'weak'],
@@ -165,12 +171,15 @@ else {
   const ticket = join(root, 'ticket.json')
   writeFileSync(ticket, JSON.stringify({ number: 7, title: 'add is wrong', body, kind: 'fix', contract, async: false }))
   const patch = join(root, 'out.patch')
-  const env = { ...process.env, PI_BIN: bin, PO_MODEL: 'x/po', DEV_MODEL: 'x/dev', PI_API_KEY: 'k', GITHUB_TOKEN: 'secret' }
+  const env = { ...process.env, PI_BIN: bin, PO_MODEL: 'x/po', DEV_MODEL: 'x/dev', PI_API_KEY: 'k', GITHUB_TOKEN: 'secret', GITHUB_OUTPUT: join(root, 'output') }
   const extra = approved || checklist ? [join(root, 'approved.md'), join(root, 'tasks.json')] : []
+  const lessons = join(root, 'lessons.txt')
+  writeFileSync(lessons, '#3 Stopped: rounding was wrong')
   if (approved) { writeFileSync(extra[0], 'use addition'); writeFileSync(extra[1], JSON.stringify(approved)) }
-  const r = spawnSync('node', ['factory/factory.mjs', ...(checklist ? ['--checklist'] : []), ticket, patch, ...(checklist ? extra.slice(1) : extra)], { cwd: repo, env, encoding: 'utf8' })
+  const r = spawnSync('node', ['factory/factory.mjs', ...(checklist ? ['--checklist'] : []), ticket, patch, ...(checklist ? [extra[1], lessons] : extra)], { cwd: repo, env, encoding: 'utf8' })
   const calls = readdirSync(log).map(f => JSON.parse(readFileSync(join(log, f), 'utf8'))).sort((a, b) => a.at - b.at)
-  return { status: r.status, output: r.stdout + r.stderr, calls, devs: calls.filter(c => c.name !== 'po'), patch: () => readFileSync(patch, 'utf8') }
+  const reason = existsSync(env.GITHUB_OUTPUT) ? JSON.parse(readFileSync(env.GITHUB_OUTPUT, 'utf8').match(/^reason=(.*)\n$/)[1]) : ''
+  return { status: r.status, reason, output: r.stdout + r.stderr, calls, devs: calls.filter(c => c.name !== 'po'), patch: () => readFileSync(patch, 'utf8') }
 }
 const task = (...files) => ({ title: files.join(), files, instructions: 'do it' })
 const SRC = { 'src/add.mjs': FIXED }
@@ -206,6 +215,7 @@ test('line: stops after three attempts', t => {
   const r = line(t, { po: Array(3).fill([task('src/add.mjs')]), dev: { '1-1': SRC } })
   assert.equal(r.status, 1)
   assert.equal(r.devs.length, 3)
+  assert.match(r.reason, /no evidence after 3 attempts[^]*every ticket leaves a test/, 'the reason is handed on')
 })
 test('line: stops after three invalid plans', t => {
   const r = line(t, { po: ['no', 'no', 'no'], dev: {} })
@@ -233,16 +243,19 @@ test('line: a ticket without acceptance criteria never reaches a model', t => {
 
 const quote = (source, text) => ({ claim: 'c', evidence: [{ source, quote: text }] })
 const code = quote('src/add.mjs', '(a, b) => a * b')
-const checklist = JSON.stringify({ tasks: [{ title: 't', files: ['src/add.mjs'], instructions: 'i' }], repro: { file: 'test/new.test.mjs', code: PROOF }, items: { cause: code, why: code, impact: code, lessons: quote('history', 'commit base') } })
+const checklist = JSON.stringify({ tasks: [{ title: 't', files: ['src/add.mjs'], instructions: 'i' }], repro: { file: 'test/new.test.mjs', code: PROOF }, items: { cause: code, why: code, impact: code, rules: { claim: 'c', evidence: [['PRINCIPLES.md', 'keep it simple'], ['GOALS.md', 'few repairs'], ['docs/adr/1.md', 'never use floats']].map(([source, text]) => ({ source, quote: text })) }, lessons: quote('lessons', 'rounding was wrong') } })
 test('line: the PO redoes a rejected checklist, and no Dev starts', t => {
   const r = line(t, { po: ['{}', checklist], dev: {} }, { checklist: true })
   assert.equal(r.status, 0, r.output)
   assert.match(r.calls[1].args.at(-1), /checklist was rejected:\n[^]*repro: file and code/)
   assert.equal(r.devs.length, 0)
   assert.match(r.patch(), /已复现/)
+  for (const text of ['keep it simple', 'few repairs', 'never use floats', 'rounding was wrong']) assert.ok(r.calls[0].args.at(-1).includes(text), 'code puts it in the prompt')
 })
 test('line: no valid checklist after three tries stops the line', t => {
-  assert.equal(line(t, { po: ['{}', '{}', '{}'], dev: {} }, { checklist: true }).status, 1)
+  const r = line(t, { po: ['{}', '{}', '{}'], dev: {} }, { checklist: true })
+  assert.equal(r.status, 1)
+  assert.match(r.reason, /no valid checklist[^]*rules: claim and evidence are required/)
 })
 test('line: the approved tasks go straight to the Devs, and the PO returns only after a rejection', t => {
   const r = line(t, { po: [[task('test/new.test.mjs')]], dev: { '1-1': SRC, '2-1': TEST } }, { approved: [task('src/add.mjs')] })

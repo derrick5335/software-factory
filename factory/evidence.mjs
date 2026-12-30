@@ -94,6 +94,12 @@ export function check({ repo, patch, ticket }) {
 
     const forbidden = names.filter(matches('protected'))
     if (forbidden.length) return no(`protected files changed: ${forbidden.join(', ')}`)
+    // Decisions are a record: new ones may be added, old ones stay as they are.
+    for (const { status, name } of files.filter(f => matches('decisions')(f.name))) {
+      if (status !== 'A') return no(`a recorded decision cannot be changed: ${name}. Add a new one that replaces it`)
+      const missing = ['## 结论', '## 证据', '## 何时推翻'].filter(h => !read(next, name).includes(h))
+      if (missing.length) return no(`${name} lacks ${missing.join(', ')}`)
+    }
     const edited = files.filter(f => f.status !== 'A' && isTest(f.name)).map(f => f.name)
     if (kind === 'refactor' && edited.length) return no(`refactor may add tests but not change them: ${edited.join(', ')}`)
     if (kind === 'test-refactor' && product.length) return no(`test-refactor must not change product code: ${product.join(', ')}`)

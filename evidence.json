@@ -12,5 +12,6 @@
   "testFiles": "^test/",
   "specFiles": "\\.test\\.mjs$",
   "upperTests": "^test/(integration|e2e)/",
-  "protected": "^(factory/|\\.github/|\\.pi/|evidence\\.json$|stryker\\.config\\.json$|package(-lock)?\\.json$|AGENTS\\.md$)"
+  "protected": "^(factory/|\\.github/|\\.pi/|evidence\\.json$|stryker\\.config\\.json$|package(-lock)?\\.json$|AGENTS\\.md$|PRINCIPLES\\.md$|GOALS\\.md$)",
+  "decisions": "^docs/adr/"
 }

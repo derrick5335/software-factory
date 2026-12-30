@@ -1,9 +1,9 @@
 // Line: ticket -> PO plans -> Devs edit in parallel -> judge -> patch. Models only plan and edit files; every step is decided here.
 // Usage: node factory/factory.mjs <ticket.json> <out.patch> [<approved checklist.md> <its tasks.json>]
-//        node factory/factory.mjs --checklist <ticket.json> <out.md> <tasks.json>   the PO analyses, nobody edits
+//        node factory/factory.mjs --checklist <ticket.json> <out.md> <tasks.json> <lessons.txt>   the PO analyses, nobody edits
 // env: PI_API_KEY, DEV_MODEL, PO_MODEL, PI_BIN
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { prompt as checklistPrompt, review } from './checklist.mjs'
@@ -12,7 +12,7 @@ import { mapLimit, PARALLEL_DEVS, parsePlan, PO_PROMPT } from './plan.mjs'
 
 const ATTEMPTS = 3
 const analyse = process.argv[2] === '--checklist'
-const [ticketPath, out, approved, approvedTasks] = process.argv.slice(analyse ? 3 : 2)
+const [ticketPath, out, approved, approvedTasks /* or lessons */] = process.argv.slice(analyse ? 3 : 2)
 const { PO_MODEL, DEV_MODEL, PI_API_KEY, PI_BIN = 'pi', PATH, HOME } = process.env
 const repo = process.cwd()
 const temp = mkdtempSync(join(tmpdir(), 'factory-'))
@@ -31,7 +31,13 @@ function report() {
   }
   console.log(`USAGE ${JSON.stringify({ ...total, seconds: Math.round(process.uptime()) })}`)
 }
-const stop = message => { console.error(`STOPPED: ${message}`); report(); process.exit(1) }
+const stop = message => {
+  console.error(`STOPPED: ${message}`)
+  // The report job writes the reason on the issue, where the next checklist has to read it. JSON keeps it on one line.
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `reason=${JSON.stringify(message.slice(0, 1500))}\n`)
+  report()
+  process.exit(1)
+}
 
 mkdirSync(sessions)
 mkdirSync(agentDir)
@@ -85,7 +91,7 @@ Put "#${ticket.number}" in the name of every test you add.${ticket.async ? '' : 
 Every acceptance case below needs its own test, with the case id in the test name. The test must really check that case:
 ${cases.map((text, i) => `#${ticket.number}.${i + 1} ${text}`).join('\n')}`}
 Do not edit existing tests to fit new code.
-Test rules are in evidence.json. These files are off limits: evidence.json, AGENTS.md, package.json, stryker.config.json, factory/, .github/, .pi/.
+Test rules are in evidence.json. These files are off limits: evidence.json, PRINCIPLES.md, GOALS.md, package.json, stryker.config.json, factory/, .github/, .pi/.
 
 # ${ticket.title}
 
@@ -113,11 +119,12 @@ async function makePlan(attempt) {
 
 if (analyse) {
   const { GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env
-  let prompt = `${checklistPrompt(repo, ticket.kind)}\n\n${brief}`
+  const lessons = readFileSync(approvedTasks, 'utf8').slice(0, 20_000).trim()
+  let prompt = `${checklistPrompt(repo, ticket.kind, lessons)}\n\n${brief}`
   for (let i = 1; ; i++) {
     const text = await pi({ name: 'po', model: PO_MODEL, cwd: work, prompt, resume: i > 1 })
     try {
-      const { markdown, tasks } = await review({ text, repo, isProtected, scratch: worktree(`repro-${i}`, base), ticket, blob: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${base}` })
+      const { markdown, tasks } = await review({ text, repo, isProtected, scratch: worktree(`repro-${i}`, base), ticket, lessons, blob: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${base}` })
       writeFileSync(out, markdown)
       writeFileSync(approved, JSON.stringify(tasks))
       report()
@@ -165,4 +172,4 @@ for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
   if (result.needsHuman) stop('a person must decide. To accept changed behaviour, add the "contract-change" label and re-apply the factory label.')
   feedback = `The checker rejected the work so far:\n${result.reason}${ignored.length ? `\nEdits outside the plan were thrown away: ${ignored.join(', ')}` : ''}\nFix it. The same rules apply.`
 }
-stop(`no evidence after ${ATTEMPTS} attempts`)
+stop(`no evidence after ${ATTEMPTS} attempts. ${feedback}`)

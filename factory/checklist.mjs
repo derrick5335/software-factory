@@ -8,49 +8,59 @@ import { acceptance, run } from './evidence.mjs'
 import { parsePlan, TASK_RULES, TASKS } from './plan.mjs'
 
 const ADR = 'docs/adr'
-const LESSONS = { id: 'lessons', title: '过去的失败经验，这次怎么规避', ask: 'the past failure closest to this ticket, and how this work avoids repeating it. Look in AGENTS.md and in the git log, where fixes say "Kind: fix"; if none is related, quote the closest past change and say so', needs: 'history' }
-// needs: the kind of source that must be among the evidence. Without it, evidence is optional and the box stays open for the person.
+const RULES = { id: 'rules', title: '依据哪条原则、推动哪个目标、和旧决定是否冲突', ask: `the principle, the goal and the earlier decision that matter most here, and whether the tasks conflict with any of them`, needs: ['principles', 'goals', 'decisions'] }
+const LESSONS = { id: 'lessons', title: '过去的失败经验，这次怎么规避', ask: 'the past failure closest to this ticket, and how this work avoids repeating it. If none is related, quote the closest one and say so', needs: ['lessons'] }
+// needs: the kinds of source that must all be among the evidence. Without it, evidence is optional and the box stays open for the person.
 const ITEMS = {
   fix: [
-    { id: 'cause', title: '根因', ask: 'the root cause, as a chain from the symptom down to the code that causes it', needs: 'file' },
-    { id: 'why', title: '为什么是根因，不是表面原因', ask: 'why this is the root cause and not a symptom: what else you suspected, and what ruled it out', needs: 'file' },
-    { id: 'impact', title: '影响范围和回归风险', ask: 'what else uses this code or has the same fault, and what shows that the fix will not break it', needs: 'file' },
+    { id: 'cause', title: '根因', ask: 'the root cause, as a chain from the symptom down to the code that causes it', needs: ['file'] },
+    { id: 'why', title: '为什么是根因，不是表面原因', ask: 'why this is the root cause and not a symptom: what else you suspected, and what ruled it out', needs: ['file'] },
+    { id: 'impact', title: '影响范围和回归风险', ask: 'what else uses this code or has the same fault, and what shows that the fix will not break it', needs: ['file'] },
+    RULES,
     LESSONS,
   ],
   other: [
-    { id: 'impact', title: '影响范围和回归风险', ask: 'what uses this, and what shows that behaviour stays the same', needs: 'file' },
+    { id: 'impact', title: '影响范围和回归风险', ask: 'what uses this, and what shows that behaviour stays the same', needs: ['file'] },
+    RULES,
     LESSONS,
   ],
   feature: [
-    { id: 'value', title: '解决什么问题，用户价值是什么，不做什么', ask: 'the problem, why it is worth solving for the user, and what is out of scope. If the ticket does not say why, say so; never invent a reason', needs: 'ticket' },
-    { id: 'simplest', title: '为什么已经最简', ask: 'the simpler options, including reusing what exists and doing nothing, and why each falls short. Nothing in the tasks may be removable', needs: 'file' },
-    { id: 'practice', title: '最佳实践依据', ask: 'the official documentation or established community practice that the solution follows. Open the page with curl and quote it in its own words', needs: 'url' },
+    { id: 'value', title: '解决什么问题，用户价值是什么，不做什么', ask: 'the problem, why it is worth solving for the user, and what is out of scope. If the ticket does not say why, say so; never invent a reason', needs: ['ticket'] },
+    { id: 'simplest', title: '为什么已经最简', ask: 'the simpler options, including reusing what exists and doing nothing, and why each falls short. Nothing in the tasks may be removable', needs: ['file'] },
+    { id: 'practice', title: '最佳实践依据', ask: 'the official documentation or established community practice that the solution follows. Open the page with curl and quote it in its own words', needs: ['url'] },
     { id: 'data', title: '是否改数据库', ask: 'whether a database or any stored data format changes, and if so why nothing simpler works' },
-    { id: 'adr', title: '和现有 ADR 是否冲突', ask: `whether it conflicts with a decision in ${ADR}/`, needs: 'adr' },
+    RULES,
     LESSONS,
   ],
 }
-const hasAdr = repo => existsSync(join(repo, ADR)) && readdirSync(join(repo, ADR)).some(f => f.endsWith('.md'))
-const itemsFor = (repo, kind) => (ITEMS[kind] ?? ITEMS.other).filter(i => i.needs !== 'adr' || hasAdr(repo))
+const itemsFor = kind => ITEMS[kind] ?? ITEMS.other
+const NAMES = { file: 'a file', ticket: 'the ticket', url: 'an https page', principles: 'PRINCIPLES.md', goals: 'GOALS.md', decisions: `a file in ${ADR}/`, lessons: '"lessons"' }
 
-export const prompt = (repo, kind) => `You are the Product Owner of one ticket. Before any developer starts, a person must approve your analysis. Read the code and run it. Edits you make here are thrown away. Reply with JSON only:
-{${TASKS},${kind === 'fix' ? '"repro":{"file":"test/name.test.mjs","code":"..."},' : ''}"items":{${itemsFor(repo, kind).map(i => `"${i.id}":{"claim":"...","evidence":[{"source":"...","quote":"..."}]}`).join(',')}}}
+// Code reads the principles, goals, decisions and past failures into the prompt, so this does not depend on the model.
+const background = (repo, lessons) => ['PRINCIPLES.md', 'GOALS.md', ...readdirSync(join(repo, ADR)).map(f => `${ADR}/${f}`)]
+  .map(f => `<source name="${f}">\n${readFileSync(join(repo, f), 'utf8')}</source>`).join('\n') + `\n<source name="lessons">\n${lessons || 'No failures yet: use "history" as the source.'}\n</source>`
+
+export const prompt = (repo, kind, lessons) => `You are the Product Owner of one ticket. Before any developer starts, a person must approve your analysis. Read the code and run it. Edits you make here are thrown away. Reply with JSON only:
+{${TASKS},${kind === 'fix' ? '"repro":{"file":"test/name.test.mjs","code":"..."},' : ''}"items":{${itemsFor(kind).map(i => `"${i.id}":{"claim":"...","evidence":[{"source":"...","quote":"..."}]}`).join(',')}}}
 
 ${TASK_RULES}
 ${kind === 'fix' ? '\n- repro: one new test file that fails an assertion because of the bug. It is run on the current code.' : ''}
-${itemsFor(repo, kind).map(i => `- ${i.id}: ${i.ask}.${i.needs ? ` Needs evidence from ${{ file: 'a file', ticket: 'the ticket', url: 'an https page', adr: `a file in ${ADR}/`, history: 'the history or AGENTS.md' }[i.needs]}.` : ''}`).join('\n')}
+${itemsFor(kind).map(i => `- ${i.id}: ${i.ask}.${i.needs ? ` Needs evidence from ${i.needs.map(n => NAMES[n]).join(' and from ')}.` : ''}`).join('\n')}
 
 - claim: short and concrete, in the same language as the title of the ticket.
-- evidence: one or two quotes that prove the claim${kind === 'feature' ? ', or [] where none is needed' : ''}. source is "ticket", "history" (the git log), a file path in this repository, or an https URL. quote is copied from it word for word; a program looks it up.`
+- evidence: short quotes that prove the claim${kind === 'feature' ? ', or [] where none is needed' : ''}. source is "ticket", "lessons", "history" (the git log), a file path in this repository, or an https URL. quote is copied from it word for word; a program looks it up.
+
+${background(repo, lessons)}`
 
 const plain = text => text.replace(/\s+/g, ' ').trim()
 const page = html => html.replace(/<(script|style)\b[^]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, '')
   .replace(/&(lt|gt|quot|nbsp|amp|#39|#x27);/g, (_, e) => ({ lt: '<', gt: '>', quot: '"', nbsp: ' ', amp: '&' })[e] ?? "'")
 
-async function load(source, repo, ticket) {
+async function load(source, repo, ticket, lessons) {
+  if (source === 'lessons') return { type: ['lessons'], text: lessons }
   if (source === 'ticket') return { type: ['ticket'], text: `${ticket.title}\n${ticket.body}` }
   const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 })
-  if (source === 'history') return { type: ['history'], text: git('log', '--format=%h %s%n%b').stdout }
+  if (source === 'history') return { type: lessons ? ['history'] : ['history', 'lessons'], text: git('log', '--format=%h %s%n%b').stdout }
   if (/^https:\/\//.test(source)) {
     const r = await fetch(source, { signal: AbortSignal.timeout(20_000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -59,11 +69,12 @@ async function load(source, repo, ticket) {
   // Read through git, so a path cannot leave the repository.
   const r = git('show', `HEAD:${source}`)
   if (r.status !== 0) throw new Error('no such file in the repository')
-  return { type: ['file', ...(source.startsWith(`${ADR}/`) ? ['adr'] : []), ...(source === 'AGENTS.md' ? ['history'] : [])], text: r.stdout }
+  const special = { 'PRINCIPLES.md': 'principles', 'GOALS.md': 'goals' }[source] ?? (source.startsWith(`${ADR}/`) ? 'decisions' : undefined)
+  return { type: ['file', special], text: r.stdout }
 }
 
 /** Returns { markdown, tasks }, or throws an error that can be fed back to the PO. `scratch` is a clean checkout to run the reproduction in. */
-export async function review({ text, repo, isProtected, scratch, ticket, blob = '' }) {
+export async function review({ text, repo, isProtected, scratch, ticket, lessons = '', blob = '' }) {
   const answer = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
   const filled = v => typeof v === 'string' && v.trim() !== ''
   const wrong = []
@@ -96,7 +107,7 @@ export async function review({ text, repo, isProtected, scratch, ticket, blob = 
     }
   }
 
-  for (const { id, title, needs } of itemsFor(repo, ticket.kind)) {
+  for (const { id, title, needs } of itemsFor(ticket.kind)) {
     const { claim, evidence } = answer.items?.[id] ?? {}
     if (!filled(claim) || !Array.isArray(evidence) || (needs && !evidence.length)) { wrong.push(`${id}: claim and evidence are required`); continue }
     const types = []
@@ -104,22 +115,21 @@ export async function review({ text, repo, isProtected, scratch, ticket, blob = 
     for (const { source, quote } of evidence) {
       try {
         if (!filled(source) || !filled(quote) || plain(quote).length < 6) throw new Error('source and a quote of at least 6 characters are required')
-        const found = await load(source, repo, ticket)
+        const found = await load(source, repo, ticket, lessons)
         if (!plain(found.text).includes(plain(quote))) throw new Error('the quote is not in the source')
         types.push(...found.type)
         const first = quote.trim().split('\n')[0]
         const line = found.text.split('\n').findIndex(l => l.includes(first)) + 1
-        const where = found.type[0] === 'file' ? `[${source}${line ? `:${line}` : ''}](${blob}/${source}${line ? `#L${line}` : ''})` : ({ ticket: '票', history: '提交历史' })[source] ?? source
+        const where = found.type[0] === 'file' ? `[${source}${line ? `:${line}` : ''}](${blob}/${source}${line ? `#L${line}` : ''})` : ({ ticket: '票', history: '提交历史', lessons: '失败记录' })[source] ?? source
         shown.push(`  - ${where}${fence(quote).replace(/^(?=.)/gm, '  ')}`)
       } catch (error) {
         wrong.push(`${id}: evidence "${source}": ${error.message}`)
       }
     }
-    if (needs && !types.includes(needs)) wrong.push(`${id}: needs evidence of type ${needs}`)
+    for (const need of needs ?? []) if (!types.includes(need)) wrong.push(`${id}: needs evidence from ${NAMES[need]}`)
     out.push(`- [${needs ? 'x' : ' '}] **${title}**：${safe(claim)}\n${shown.join('\n')}`)
   }
   if (wrong.length) throw new Error(wrong.join('\n'))
-  if (ticket.kind === 'feature' && !hasAdr(repo)) out.push(`- [x] **和现有 ADR 是否冲突**：仓库里没有 ADR（\`${ADR}/\`）`)
   const weak = ITEMS[ticket.kind] ? '' : `\n\n⚠ \`${ticket.kind}\` 的新测试不必先失败。如果行为会变，请拒绝。`
   const markdown = `## 开工前清单 #${ticket.number}
 
