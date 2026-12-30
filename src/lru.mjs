@@ -18,12 +18,11 @@ export class Lru {
   }
 
   set(key, value) {
-    if (this.map.has(key)) {
-      this.map.delete(key)
-    } else if (this.size >= this.capacity) {
+    if (!this.map.has(key) && this.size >= this.capacity) {
       // evict least recently used (first inserted key)
       this.map.delete(this.map.keys().next().value)
     }
+    this.map.delete(key)
     this.map.set(key, value)
   }
 }

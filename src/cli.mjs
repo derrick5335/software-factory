@@ -4,7 +4,7 @@ import { formatDuration } from './duration.mjs'
 const arg = process.argv[2]
 const seconds = Number(arg)
 
-if (arg === undefined || Number.isNaN(seconds)) {
+if (Number.isNaN(seconds)) {
   process.stderr.write('usage: node src/cli.mjs <seconds>\n')
   process.exit(1)
 }
