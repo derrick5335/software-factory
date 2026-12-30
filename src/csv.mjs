@@ -83,9 +83,9 @@ export function parseCsv(text) {
 }
 
 /**
- * Serialize rows to CSV text. Fields containing a comma, double quote or
- * newline are wrapped in double quotes with inner quotes doubled. Rows are
- * joined with LF. Empty input yields an empty string.
+ * Serialize rows to CSV text. Fields containing a comma, double quote,
+ * newline or carriage return are wrapped in double quotes with inner
+ * quotes doubled. Rows are joined with LF. Empty input yields an empty string.
  *
  * @param {string[][]} rows
  * @returns {string}
@@ -95,7 +95,7 @@ export function toCsv(rows) {
     .map((row) =>
       row
         .map((field) => {
-          if (/[",\n]/.test(field)) {
+          if (/[",\n\r]/.test(field)) {
             return '"' + field.replaceAll('"', '""') + '"'
           }
           return field
