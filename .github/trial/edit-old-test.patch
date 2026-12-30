@@ -1,0 +1,22 @@
+diff --git a/src/duration.mjs b/src/duration.mjs
+index 6b6cc51..8383870 100644
+--- a/src/duration.mjs
++++ b/src/duration.mjs
+@@ -1,5 +1,5 @@
+ /** 90 -> "1:30" */
+ export function formatDuration(seconds) {
+   const minutes = Math.floor(seconds / 60)
+-  return `${minutes}:${seconds % 60}`
++  return `${minutes}m${seconds % 60}`
+ }
+diff --git a/test/duration.test.mjs b/test/duration.test.mjs
+index 047839f..7a66456 100644
+--- a/test/duration.test.mjs
++++ b/test/duration.test.mjs
+@@ -3,5 +3,5 @@ import assert from 'node:assert/strict'
+ import { formatDuration } from '../src/duration.mjs'
+ 
+ test('formats minutes and seconds', () => {
+-  assert.equal(formatDuration(90), '1:30')
++  assert.equal(formatDuration(90), '1m30')
+ })

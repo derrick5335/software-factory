@@ -1,0 +1,24 @@
+diff --git a/src/duration.mjs b/src/duration.mjs
+index 6b6cc51..d80a35d 100644
+--- a/src/duration.mjs
++++ b/src/duration.mjs
+@@ -1,5 +1,5 @@
+ /** 90 -> "1:30" */
+ export function formatDuration(seconds) {
+   const minutes = Math.floor(seconds / 60)
+-  return `${minutes}:${seconds % 60}`
++  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`
+ }
+diff --git a/test/zero.test.mjs b/test/zero.test.mjs
+new file mode 100644
+index 0000000..f12eb85
+--- /dev/null
++++ b/test/zero.test.mjs
+@@ -0,0 +1,7 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { formatDuration } from '../src/duration.mjs'
++
++test('pads zero seconds', () => {
++  assert.equal(formatDuration(60), '1:00')
++})
