@@ -5,7 +5,9 @@
 ```
 /justdoit   一个任务
 /justdothem 多个任务：Orchestrator（代码）按依赖放行，互不相关的票并行，每张票一个 PO
-  → 分类、拆票、排依赖，人确认一次
+  → 分类、拆票、排依赖，人确认做什么
+  → checklist  fix 和 feature：PO 先分析，每项附证据，代码核对证据                    （同 build）
+  → approve    人看清单，批准后才动手                                               （无模型 key）
   → build   PO 拆任务，代码查文件不重叠，Dev 并行写；检查不过就带着原因重做，最多 3 次  （有模型 key，无 GitHub 写权限）
   → ship    排队，一次一张
       verify  在干净机器上，用最新 main 和它的检查器重判                              （无 key，无写权限）
@@ -20,7 +22,13 @@
 
 ## 使用
 
-设置一次：仓库 secret `PI_API_KEY`（智谱的 key），本机登录 `gh`，本机环境变量 `PI_API_KEY`。
+设置一次：仓库 secret `PI_API_KEY`（智谱的 key），本机登录 `gh`，本机环境变量 `PI_API_KEY`，以及一个必须由你批准的环境：
+
+```bash
+echo "{\"reviewers\":[{\"type\":\"User\",\"id\":$(gh api user --jq .id)}]}" | gh api -X PUT repos/derrick5335/software-factory/environments/approve --input -
+```
+
+没配好时流程会停下，不会放行。
 
 ```bash
 pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
@@ -32,6 +40,24 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 模型负责分类，人在确认框里拍板。也可以不用 Pi：写一张带 `## 验收` 的 issue，再打标签。
 票之间的先后用 GitHub 自带的 [issue 依赖](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-issue-dependencies)（blocked by）表示，要在打标签之前设好。
 只有仓库所有者写的 issue、由所有者打标签才会开工。
+
+## 开工前清单
+
+每一项都要有结论和引文。引文由代码到出处里查，查不到就打回重做，最多 3 次。结论对不对由人判断。
+
+| fix | feature |
+|---|---|
+| 复现：一条新测试在当前 main 上断言失败（代码运行） | 解决什么问题，用户价值，不做什么（引用票） |
+| 根因（引用代码） | 技术方案 |
+| 为什么是根因，不是表面原因（引用代码） | 为什么已经最简 |
+| 影响范围和回归风险（引用代码） | 最佳实践依据（引用网页） |
+| 过去的失败经验（引用提交历史或 `AGENTS.md`） | 是否改数据库 |
+| | 和现有 ADR 是否冲突（引用 `docs/adr/`，没有就注明） |
+| | 过去的失败经验（引用提交历史或 `AGENTS.md`） |
+
+清单在运行页面上，点 Review deployments 批准或拒绝。拒绝后改票的正文，重新打标签即可重做。批准过的清单会留在票里。
+
+## 门禁
 
 `## 验收` 下的每一条都会得到编号：12 号票的第 3 条是 `#12.3`。每条都必须有一条名字里带这个编号、并且真正跑过的测试，否则打回。每周自动开的票只要求带票号。此外：
 
@@ -54,6 +80,7 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 |---|---|
 | `factory/evidence.mjs` | 检查器：补丁有没有证据 |
 | `factory/ticket.mjs` | 把 GitHub 事件变成一张票，还在等别的票就先不开工；定时任务的票也在这里写 |
+| `factory/checklist.mjs` | 开工前清单：有哪些项，证据是否属实 |
 | `factory/factory.mjs` | 流水线：PO、Dev、打回重做 |
 | `factory/plan.mjs` | 校验 PO 的拆分 |
 | `factory/models.json` | 模型接口：地址、协议、模型 ID |
@@ -71,6 +98,9 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 
 ## 已知边界
 
+- 清单里的引文属实，不等于推理正确。根因和价值是否成立，要人来判断。
+- 失败经验只查提交历史和 `AGENTS.md`，只留在运行日志里的失败查不到。
+- 有依赖的票，要等前一张落地后才出清单，所以要分几次批准。
 - 编号对上只证明“有这条测试”，不证明测试内容真的对应那条验收。
 - 写在正文里、没写进 `## 验收` 列表的要求，不会被检查。
 - 只证明“有证据”，不证明“需求理解对”。部署仍由人决定。

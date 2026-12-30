@@ -47,6 +47,7 @@ jobs:
     outputs:
       ticket: ${{ steps.ticket.outputs.ticket }}
       slot: ${{ steps.ticket.outputs.slot }}
+      checklist: ${{ steps.ticket.outputs.checklist }}
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
@@ -56,10 +57,56 @@ jobs:
         run: node factory/ticket.mjs "$GITHUB_EVENT_PATH"
         env: { GH_TOKEN: '${{ github.token }}' }
 
-  # 2. The PO plans, the Devs edit files. Holds the model key, cannot write to GitHub.
-  build:
+  # 2. Fixes and features: the PO analyses, code checks the evidence. Same rights as build.
+  checklist:
     needs: ticket
-    if: needs.ticket.outputs.ticket
+    if: needs.ticket.outputs.checklist == 'true'
+    concurrency: { group: 'build-${{ needs.ticket.outputs.slot }}', queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
+      - run: |
+          printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
+          node factory/factory.mjs --checklist "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/checklist.md"
+          cat "$RUNNER_TEMP/checklist.md" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          TICKET: ${{ needs.ticket.outputs.ticket }}
+          PO_MODEL: glm/glm-5.3-flash
+          DEV_MODEL: glm/glm-5.3-flash
+          PI_API_KEY: ${{ secrets.PI_API_KEY }}
+      - uses: actions/upload-artifact@v7
+        with: { name: checklist, path: '${{ runner.temp }}/checklist.md', if-no-files-found: error }
+
+  # 3. GitHub holds this job until the owner approves. An environment without reviewers holds nothing, so look for the approval itself.
+  approve:
+    needs: [ticket, checklist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: read, issues: write }
+    environment: approve
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: checklist, path: '${{ runner.temp }}' }
+      - run: |
+          ok=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" --jq 'any(.[]; .state == "approved" and .user.login == env.GITHUB_REPOSITORY_OWNER and any(.environments[]; .name == "approve"))')
+          [ "$ok" = true ] || { echo "::error::nobody approved the checklist; does the approve environment have a required reviewer?"; exit 1; }
+          gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/checklist.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ fromJSON(needs.ticket.outputs.ticket).number }}
+
+  # 4. The PO plans, the Devs edit files. Holds the model key, cannot write to GitHub.
+  # The explicit conditions from here on: a skipped checklist would otherwise skip every later job too.
+  build:
+    needs: [ticket, checklist, approve]
+    if: "!cancelled() && needs.ticket.outputs.ticket && (needs.ticket.outputs.checklist == 'false' || needs.approve.result == 'success')"
     # The model account is shared, so builds wait in a few queues. The numbers are in factory/plan.mjs.
     concurrency: { group: 'build-${{ needs.ticket.outputs.slot }}', queue: max }
     runs-on: ubuntu-latest
@@ -70,21 +117,26 @@ jobs:
         with: { ref: main, persist-credentials: false }
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
+      - if: needs.ticket.outputs.checklist == 'true'
+        uses: actions/download-artifact@v8
+        with: { name: checklist, path: '${{ runner.temp }}' }
       - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
       - run: |
           printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
-          node factory/factory.mjs "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/change.patch"
+          node factory/factory.mjs "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/change.patch" ${CHECKLIST:+"$CHECKLIST"}
         env:
           TICKET: ${{ needs.ticket.outputs.ticket }}
+          CHECKLIST: ${{ needs.ticket.outputs.checklist == 'true' && format('{0}/checklist.md', runner.temp) || '' }}
           PO_MODEL: glm/glm-5.3-flash
           DEV_MODEL: glm/glm-5.3-flash
           PI_API_KEY: ${{ secrets.PI_API_KEY }}
       - uses: actions/upload-artifact@v7
         with: { name: change, path: '${{ runner.temp }}/change.patch', if-no-files-found: error }
 
-  # 3 and 4. Judge and land, one ticket at a time, always against the newest main.
+  # 5 and 6. Judge and land, one ticket at a time, always against the newest main.
   ship:
     needs: [ticket, build]
+    if: "!cancelled() && needs.build.result == 'success'"
     concurrency: { group: ship, queue: max }
     permissions: { contents: read, issues: write }
     uses: ./.github/workflows/ship.yml
@@ -92,9 +144,10 @@ jobs:
     # Lives in the `land` environment, so only the land job sees a value. Not passed = silently empty.
     secrets: { LAND_KEY: '${{ secrets.LAND_KEY }}' }
 
-  # 5. Start the tickets that waited for this one. The ticket job checks whether they still wait for others.
+  # 7. Start the tickets that waited for this one. The ticket job checks whether they still wait for others.
   next:
     needs: [ticket, ship]
+    if: "!cancelled() && needs.ship.result == 'success'"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: { actions: write, issues: read }
@@ -109,7 +162,7 @@ jobs:
 
   # Anything red above: hand the ticket back to a person. A scheduled ticket is closed; the next run writes a new one.
   report:
-    needs: [ticket, build, ship]
+    needs: [ticket, checklist, approve, build, ship]
     if: failure() && needs.ticket.outputs.ticket
     runs-on: ubuntu-latest
     permissions: { issues: write }

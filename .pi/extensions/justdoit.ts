@@ -59,7 +59,7 @@ export default function (pi: ExtensionAPI) {
 					for (const k of t.after) await gh("api", `${api}/${made[i].number}/dependencies/blocked_by`, "-F", `issue_id=${made[k - 1].id}`);
 				for (const [i, t] of tickets.entries()) await gh("issue", "edit", made[i].number, "--add-label", `factory:${t.kind}`);
 				for (const n of issues) await gh("issue", "close", `${n}`, "--comment", `已转成工厂的票：\n${made.filter((_, i) => tickets[i].from === n).map((m) => m.line).join("\n")}`);
-				ctx.ui.notify(`已开工：\n${made.map((m) => m.line).join("\n")}`, "info");
+				ctx.ui.notify(`已开工。fix 和 feature 会先出清单，等你在 GitHub 上批准：\n${made.map((m) => m.line).join("\n")}`, "info");
 			} catch (error) {
 				ctx.ui.notify(`${name}: ${(error as Error).message}${made.length ? `\n已经创建的票（没有 factory 标签的不会开工）：\n${made.map((m) => m.line).join("\n")}` : ""}`, "error");
 			}

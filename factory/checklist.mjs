@@ -1,0 +1,111 @@
+// Before any code is written, the PO fills in this checklist and a person approves it.
+// This file checks the evidence: every quote must really be in the source it names, and a bug must really be reproduced.
+// Whether the conclusions are right is for the person to judge.
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { run } from './evidence.mjs'
+
+const ADR = 'docs/adr'
+const LESSONS = { id: 'lessons', title: '过去的失败经验，这次怎么规避', ask: 'the past failure closest to this ticket, and how this work avoids repeating it. Look in AGENTS.md and in the git log, where fixes say "Kind: fix"; if none is related, quote the closest past change and say so', needs: 'history' }
+// needs: the kind of source that must be among the evidence.
+const ITEMS = {
+  fix: [
+    { id: 'cause', title: '根因', ask: 'the root cause, as a chain from the symptom down to the code that causes it', needs: 'file' },
+    { id: 'why', title: '为什么是根因，不是表面原因', ask: 'why this is the root cause and not a symptom: what else you suspected, and what ruled it out', needs: 'file' },
+    { id: 'impact', title: '影响范围和回归风险', ask: 'what else uses this code or has the same fault, and what shows that the fix will not break it', needs: 'file' },
+    LESSONS,
+  ],
+  feature: [
+    { id: 'value', title: '解决什么问题，用户价值是什么，不做什么', ask: 'the problem, why it is worth solving for the user, and what is out of scope. If the ticket does not say why, say so; never invent a reason', needs: 'ticket' },
+    { id: 'solution', title: '技术方案', ask: 'the technical solution: files, names, signatures' },
+    { id: 'simplest', title: '为什么已经最简', ask: 'the simpler options, including reusing what exists and doing nothing, and why each falls short. Nothing in the solution may be removable' },
+    { id: 'practice', title: '最佳实践依据', ask: 'the official documentation or established community practice that the solution follows. Open the page with curl and quote it in its own words', needs: 'url' },
+    { id: 'data', title: '是否改数据库', ask: 'whether a database or any stored data format changes, and if so why nothing simpler works' },
+    { id: 'adr', title: '和现有 ADR 是否冲突', ask: `whether it conflicts with a decision in ${ADR}/`, needs: 'adr' },
+    LESSONS,
+  ],
+}
+const hasAdr = repo => existsSync(join(repo, ADR)) && readdirSync(join(repo, ADR)).some(f => f.endsWith('.md'))
+const itemsFor = (repo, kind) => ITEMS[kind].filter(i => i.needs !== 'adr' || hasAdr(repo))
+
+export const prompt = (repo, kind) => `You are the Product Owner of one ticket. Before any developer starts, a person must approve your analysis. Read the code and run it. Edits you make here are thrown away. Reply with JSON only:
+{${kind === 'fix' ? '"repro":{"file":"test/name.test.mjs","code":"..."},' : ''}"items":{${itemsFor(repo, kind).map(i => `"${i.id}":{"claim":"...","evidence":[{"source":"...","quote":"..."}]}`).join(',')}}}
+${kind === 'fix' ? '\n- repro: one new test file that fails an assertion because of the bug. It is run on the current code.' : ''}
+${itemsFor(repo, kind).map(i => `- ${i.id}: ${i.ask}.${i.needs ? ` Needs evidence from ${{ file: 'a file', ticket: 'the ticket', url: 'an https page', adr: `a file in ${ADR}/`, history: 'the history or AGENTS.md' }[i.needs]}.` : ''}`).join('\n')}
+
+- claim: short and concrete, in the language of the ticket.
+- evidence: source is "ticket", "history" (the git log), a file path in this repository, or an https URL. quote is copied from it word for word; a program looks it up.`
+
+const plain = text => text.replace(/\s+/g, ' ').trim()
+const page = html => html.replace(/<(script|style)\b[^]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, '')
+  .replace(/&(lt|gt|quot|nbsp|amp|#39|#x27);/g, (_, e) => ({ lt: '<', gt: '>', quot: '"', nbsp: ' ', amp: '&' })[e] ?? "'")
+
+async function load(source, repo, ticket) {
+  if (source === 'ticket') return { type: ['ticket'], text: `${ticket.title}\n${ticket.body}` }
+  const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 })
+  if (source === 'history') return { type: ['history'], text: git('log', '--format=%h %s%n%b').stdout }
+  if (/^https:\/\//.test(source)) {
+    const r = await fetch(source, { signal: AbortSignal.timeout(20_000) })
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    return { type: ['url'], text: page(await r.text()) }
+  }
+  // Read through git, so a path cannot leave the repository.
+  const r = git('show', `HEAD:${source}`)
+  if (r.status !== 0) throw new Error('no such file in the repository')
+  return { type: ['file', ...(source.startsWith(`${ADR}/`) ? ['adr'] : []), ...(source === 'AGENTS.md' ? ['history'] : [])], text: r.stdout }
+}
+
+/** Returns the checklist as Markdown, or throws an error that can be fed back to the PO. `scratch` is a clean checkout to run the reproduction in. */
+export async function review({ text, repo, scratch, ticket, blob = '' }) {
+  const answer = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+  const filled = v => typeof v === 'string' && v.trim() !== ''
+  const wrong = []
+  const out = []
+  const fence = s => `\n\n  \`\`\`\`\n${s.trimEnd().replace(/^/gm, '  ')}\n  \`\`\`\`\n`
+
+  if (ticket.kind === 'fix') {
+    const rules = JSON.parse(readFileSync(join(repo, 'evidence.json'), 'utf8'))
+    const { file, code } = answer.repro ?? {}
+    if (!filled(file) || !filled(code)) wrong.push('repro: file and code are required')
+    else if (/(^|\/)\.\.(\/|$)/.test(file) || !new RegExp(rules.testFiles).test(file) || !new RegExp(rules.specFiles).test(file) || existsSync(join(scratch, file))) wrong.push(`repro: "${file}" must be a new test file`)
+    else {
+      mkdirSync(dirname(join(scratch, file)), { recursive: true })
+      writeFileSync(join(scratch, file), code)
+      const r = run(rules, scratch, [file])
+      if (r.pass) wrong.push('repro: the test passes on the current code, so it does not reproduce the bug')
+      else if (!new RegExp(rules.assertion).test(r.output)) wrong.push(`repro: the test crashes instead of failing an assertion\n${r.output.slice(-2000)}`)
+      else {
+        const error = r.output.match(/^ *error: (?:\|-\n)?[^]*?(?=^ *code:)/m)?.[0] ?? r.output.slice(-1000)
+        out.push(`- [x] **已复现**：这条测试在当前 main 上断言失败${fence(`// ${file}\n${code}`)}${fence(error)}`)
+      }
+    }
+  }
+
+  for (const { id, title, needs } of itemsFor(repo, ticket.kind)) {
+    const { claim, evidence } = answer.items?.[id] ?? {}
+    if (!filled(claim) || !Array.isArray(evidence) || !evidence.length) { wrong.push(`${id}: claim and evidence are required`); continue }
+    const types = []
+    const shown = []
+    for (const { source, quote } of evidence) {
+      try {
+        if (!filled(source) || !filled(quote) || plain(quote).length < 6) throw new Error('source and a quote of at least 6 characters are required')
+        const found = await load(source, repo, ticket)
+        if (!plain(found.text).includes(plain(quote))) throw new Error('the quote is not in the source')
+        types.push(...found.type)
+        const first = quote.trim().split('\n')[0]
+        const line = found.text.split('\n').findIndex(l => l.includes(first)) + 1
+        const where = found.type[0] === 'file' ? `[${source}${line ? `:${line}` : ''}](${blob}/${source}${line ? `#L${line}` : ''})` : ({ ticket: '票', history: '提交历史' })[source] ?? source
+        shown.push(`  - ${where}${fence(quote).replace(/^(?=.)/gm, '  ')}`)
+      } catch (error) {
+        wrong.push(`${id}: evidence "${source}": ${error.message}`)
+      }
+    }
+    if (needs && !types.includes(needs)) wrong.push(`${id}: needs evidence of type ${needs}`)
+    // A zero-width space keeps an @name in model text from notifying anyone.
+    out.push(`- [x] **${title}**：${plain(claim).replace(/@/g, '@\u200b')}\n${shown.join('\n')}`)
+  }
+  if (wrong.length) throw new Error(wrong.join('\n'))
+  if (ticket.kind === 'feature' && !hasAdr(repo)) out.push(`- [x] **和现有 ADR 是否冲突**：仓库里没有 ADR（\`${ADR}/\`）`)
+  return `## 开工前清单 #${ticket.number}\n\n打勾表示证据由代码核对过：引文确实在出处里，复现确实失败。结论对不对由你判断。\n\n${out.join('\n')}\n`
+}

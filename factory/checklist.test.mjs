@@ -1,0 +1,70 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { prompt, review } from './checklist.mjs'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const SOURCE = 'export const add = (a, b) => a * b\n'
+const body = '收银员算错钱。\n\n## 验收\n- 1 + 2 = 3'
+const e = (source, quote) => ({ claim: '说明', evidence: [{ source, quote }] })
+const code = e('src/add.mjs', '(a, b) => a * b')
+const past = e('history', 'first commit')
+const repro = expected => ({ file: 'test/new.test.mjs', code: `import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { add } from '../src/add.mjs'\ntest('adds', () => assert.equal(add(1, 2), ${expected}))\n` })
+const fix = { repro: repro(3), items: { cause: code, why: code, impact: code, lessons: past } }
+const feature = { items: { value: e('ticket', '收银员算错钱'), solution: code, simplest: code, practice: e('https://docs.example/add', 'a < b is "fine"'), data: code, lessons: past } }
+
+async function judge(t, kind, answer, adr) {
+  const root = mkdtempSync(join(tmpdir(), 'checklist-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.mock.method(globalThis, 'fetch', async url => url.endsWith('/add')
+    ? new Response('<p>a &lt; b <b>is</b>\n &quot;fine&quot;</p>') : new Response('', { status: 404 }))
+  const repo = join(root, 'repo')
+  mkdirSync(join(repo, 'src'), { recursive: true })
+  writeFileSync(join(repo, 'src/add.mjs'), SOURCE)
+  cpSync(join(here, '..', 'evidence.json'), join(repo, 'evidence.json'))
+  if (adr) { mkdirSync(join(repo, 'docs/adr'), { recursive: true }); writeFileSync(join(repo, 'docs/adr/1.md'), 'We never use floats.') }
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'first commit']]) assert.equal(spawnSync('git', args, { cwd: repo }).status, 0)
+  cpSync(repo, join(root, 'scratch'), { recursive: true })
+  return review({ text: `\`\`\`json\n${JSON.stringify(answer)}\n\`\`\``, repo, scratch: join(root, 'scratch'), ticket: { number: 7, kind, title: 'x', body }, blob: 'https://h/blob/sha' })
+}
+const withItem = (answer, id, item) => ({ ...answer, items: { ...answer.items, [id]: item } })
+
+test('a proven fix: the bug is reproduced and every quote is found', async t => {
+  const md = await judge(t, 'fix', fix)
+  assert.match(md, /已复现[^]*add\(1, 2\), 3[^]*2 !== 3/)
+  assert.match(md, /\[src\/add\.mjs:1\]\(https:\/\/h\/blob\/sha\/src\/add\.mjs#L1\)/)
+  assert.equal(md.match(/^- \[x\]/gm).length, 5)
+})
+test('a proven feature: web pages are compared as text, and a missing ADR folder is stated', async t => {
+  const md = await judge(t, 'feature', feature)
+  assert.match(md, /仓库里没有 ADR/)
+  assert.equal(md.match(/^- \[x\]/gm).length, 7)
+})
+test('an existing ADR must be quoted', async t => {
+  await assert.rejects(judge(t, 'feature', feature, true), /adr: claim and evidence are required/)
+  assert.match(await judge(t, 'feature', withItem(feature, 'adr', e('docs/adr/1.md', 'never use floats')), true), /和现有 ADR 是否冲突\*\*：说明/)
+})
+for (const [name, kind, answer, reason] of [
+  ['a bug that does not reproduce', 'fix', { ...fix, repro: repro(2) }, /does not reproduce/],
+  ['a reproduction that crashes', 'fix', { ...fix, repro: { ...repro(3), code: 'nonsense(' } }, /crashes instead/],
+  ['a reproduction outside the tests', 'fix', { ...fix, repro: { ...repro(3), file: 'test/../src/x.test.mjs' } }, /must be a new test file/],
+  ['no reproduction', 'fix', { items: fix.items }, /repro: file and code are required/],
+  ['an invented quote', 'fix', withItem(fix, 'cause', e('src/add.mjs', 'return a - b')), /cause: .*not in the source/],
+  ['a file that does not exist', 'fix', withItem(fix, 'cause', e('src/no.mjs', 'return a - b')), /no such file/],
+  ['a trivial quote', 'fix', withItem(fix, 'cause', e('src/add.mjs', '=>')), /at least 6 characters/],
+  ['a claim without evidence', 'fix', withItem(fix, 'impact', { claim: 'safe', evidence: [] }), /impact: claim and evidence/],
+  ['the wrong kind of evidence', 'fix', withItem(fix, 'cause', e('ticket', '收银员算错钱')), /cause: needs evidence of type file/],
+  ['no look at past failures', 'fix', withItem(fix, 'lessons', code), /lessons: needs evidence of type history/],
+  ['a dead link', 'feature', withItem(feature, 'practice', e('https://docs.example/gone', 'something')), /practice: .*HTTP 404/],
+  ['a practice without a link', 'feature', withItem(feature, 'practice', code), /practice: needs evidence of type url/],
+  ['a value that the ticket does not name', 'feature', withItem(feature, 'value', e('ticket', '客户都很喜欢')), /value: .*not in the source/],
+]) test(`rejects ${name}`, t => assert.rejects(judge(t, kind, answer), reason))
+
+test('the prompt asks for a reproduction only for a fix', () => {
+  assert.match(prompt(here, 'fix'), /"repro"/)
+  assert.doesNotMatch(prompt(here, 'feature'), /repro|docs\/adr/)
+})

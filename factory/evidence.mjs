@@ -28,6 +28,19 @@ const size = text => {
   return { lines: lines.length, chars: lines.join('').replace(/\s/g, '').length }
 }
 
+/** Runs test files in a directory, the way evidence.json says. */
+export function run(rules, dir, targets) {
+  const env = { ...process.env, CI: '1' }
+  delete env.NODE_TEST_CONTEXT
+  for (const cmd of [rules.setup, [...rules.test, ...targets]]) {
+    if (!cmd.length) continue
+    const r = spawnSync(cmd[0], cmd.slice(1), { cwd: dir, env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 600_000 })
+    const output = `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ?? ''}`
+    if (cmd === rules.setup && r.status !== 0) throw new Error(`setup failed: ${output.slice(-3000)}`)
+    if (cmd !== rules.setup) return { pass: r.status === 0, output }
+  }
+}
+
 /** ticket: { number, kind, body, contract, async }. async marks the factory's own refactoring runs, which must also reach a goal. */
 export function check({ repo, patch, ticket }) {
   const { number, kind } = ticket
@@ -53,17 +66,6 @@ export function check({ repo, patch, ticket }) {
     return dir
   }
 
-  const run = (dir, targets) => {
-    const env = { ...process.env, CI: '1' }
-    delete env.NODE_TEST_CONTEXT
-    for (const cmd of [rules.setup, [...rules.test, ...targets]]) {
-      if (!cmd.length) continue
-      const r = spawnSync(cmd[0], cmd.slice(1), { cwd: dir, env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 600_000 })
-      const output = `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ?? ''}`
-      if (cmd === rules.setup && r.status !== 0) throw new Error(`setup failed: ${output.slice(-3000)}`)
-      if (cmd !== rules.setup) return { pass: r.status === 0, output }
-    }
-  }
   const read = (tree, file) => git(repo, 'ls-tree', tree, '--', `:(literal)${file}`) ? git(repo, 'show', `${tree}:${file}`) : ''
   // Mutants that no test notices, on one tree.
   const undetected = tree => {
@@ -119,7 +121,7 @@ export function check({ repo, patch, ticket }) {
       }
     }
 
-    const green = run(checkout(next), rules.all)
+    const green = run(rules, checkout(next), rules.all)
     if (!green.pass) return no(`tests fail on the new code${tail(green)}`)
 
     // Every acceptance case has a test that names it and really ran: comments and skipped tests do not count.
@@ -134,20 +136,20 @@ export function check({ repo, patch, ticket }) {
     let evidence = 'green'
     if (kind === 'fix' || kind === 'feature') {
       // New tests on old code must be red.
-      const red = run(checkout(base, tests, next), specs)
+      const red = run(rules, checkout(base, tests, next), specs)
       if (red.pass) return no('the new tests already pass on the old code, so they prove nothing')
       evidence = new RegExp(rules.assertion).test(red.output) ? 'strong' : 'weak'
       if (kind === 'fix' && evidence === 'weak') return no(`the new tests crash on the old code instead of failing an assertion${tail(red)}`)
     }
     if (kind === 'refactor') {
       // New tests on old code must be green: they pin down behaviour that already exists.
-      const same = run(checkout(base, tests, next), specs)
+      const same = run(rules, checkout(base, tests, next), specs)
       if (!same.pass) return no(`the new tests fail on the old code, so behaviour changed. That is a fix or a feature${tail(same)}`)
     }
 
     // Old tests are the contract: they must still hold on the new code.
     if (kind !== 'test-refactor' && files.some(f => f.status !== 'A' && isTest(f.name))) {
-      const contract = run(checkout(next, tests, base), rules.all)
+      const contract = run(rules, checkout(next, tests, base), rules.all)
       if (!contract.pass) {
         if (!ticket.contract) return no(`the original tests fail on the new code, so existing behaviour changed${tail(contract)}`, true)
         evidence += ', contract change approved'

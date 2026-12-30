@@ -1,5 +1,5 @@
 // Turns the GitHub event into one ticket. Scheduled runs write their own ticket, from a fixed text.
-// Usage: node factory/ticket.mjs <event.json>   Appends ticket=<json> and slot=<n> to $GITHUB_OUTPUT, or nothing when there is no work
+// Usage: node factory/ticket.mjs <event.json>   Appends ticket=<json>, slot=<n> and checklist=<bool> to $GITHUB_OUTPUT, or nothing when there is no work
 // or the ticket still waits for another one.
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
@@ -48,4 +48,4 @@ if (number) {
     ticket = { number: Number(created.split('/').pop()), ...text, kind, contract: false, async: true }
   }
 }
-if (ticket) appendFileSync(process.env.GITHUB_OUTPUT, `ticket=${JSON.stringify(ticket)}\nslot=${ticket.number % SLOTS}\n`)
+if (ticket) appendFileSync(process.env.GITHUB_OUTPUT, `ticket=${JSON.stringify(ticket)}\nslot=${ticket.number % SLOTS}\nchecklist=${['fix', 'feature'].includes(ticket.kind)}\n`)

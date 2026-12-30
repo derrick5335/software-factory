@@ -1,15 +1,18 @@
 // Line: ticket -> PO plans -> Devs edit in parallel -> judge -> patch. Models only plan and edit files; every step is decided here.
-// Usage: node factory/factory.mjs <ticket.json> <out.patch>
+// Usage: node factory/factory.mjs <ticket.json> <out.patch> [approved checklist.md]
+//        node factory/factory.mjs --checklist <ticket.json> <out.md>   the PO analyses, nobody edits
 // env: PI_API_KEY, DEV_MODEL, PO_MODEL (leave PO_MODEL empty to let a single Dev take the whole ticket), PI_BIN
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { prompt as checklistPrompt, review } from './checklist.mjs'
 import { acceptance, check } from './evidence.mjs'
 import { mapLimit, PARALLEL_DEVS, parsePlan, PO_PROMPT } from './plan.mjs'
 
 const ATTEMPTS = 3
-const [ticketPath, out] = process.argv.slice(2)
+const analyse = process.argv[2] === '--checklist'
+const [ticketPath, out, approved] = process.argv.slice(analyse ? 3 : 2)
 const { PO_MODEL, DEV_MODEL, PI_API_KEY, PI_BIN = 'pi', PATH, HOME } = process.env
 const repo = process.cwd()
 const temp = mkdtempSync(join(tmpdir(), 'factory-'))
@@ -86,7 +89,7 @@ Test rules are in evidence.json. These files are off limits: evidence.json, AGEN
 
 # ${ticket.title}
 
-${ticket.body}`
+${ticket.body}${approved ? `\n\n# Approved by a person. Follow it.\n\n${readFileSync(approved, 'utf8')}` : ''}`
 
 const base = git(repo, 'rev-parse', 'HEAD').trim()
 const work = worktree('work', base)
@@ -102,6 +105,23 @@ async function makePlan(attempt) {
     } catch (error) {
       if (i === ATTEMPTS) stop(`no valid plan: ${error.message}`)
       prompt = `Your plan was rejected: ${error.message}\nReply again with JSON only.`
+    }
+  }
+}
+
+if (analyse) {
+  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env
+  let prompt = `${checklistPrompt(repo, ticket.kind)}\n\n# #${ticket.number} ${ticket.title}\n\n${ticket.body}`
+  for (let i = 1; ; i++) {
+    const text = await pi({ name: 'po', model: PO_MODEL || DEV_MODEL, cwd: work, prompt, resume: i > 1 })
+    try {
+      writeFileSync(out, await review({ text, repo, scratch: worktree(`repro-${i}`, base), ticket, blob: `${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${base}` }))
+      report()
+      process.exit(0)
+    } catch (error) {
+      console.log(`REJECTED: ${error.message}`)
+      if (i === ATTEMPTS) stop(`no valid checklist: ${error.message}`)
+      prompt = `Your checklist was rejected:\n${error.message}\nReply again with the whole JSON only.`
     }
   }
 }

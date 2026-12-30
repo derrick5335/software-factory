@@ -28,7 +28,7 @@ esac
   const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: join(dir, 'out'), GITHUB_REPOSITORY: 'o/r' }
   const r = spawnSync('node', [join(here, 'ticket.mjs'), 'event'], { cwd: dir, env, encoding: 'utf8' })
   const output = existsSync(env.GITHUB_OUTPUT) ? readFileSync(env.GITHUB_OUTPUT, 'utf8') : ''
-  if (output) assert.match(output, /^ticket=.*\nslot=\d\n$/, 'issue text cannot add outputs')
+  if (output) assert.match(output, /^ticket=.*\nslot=\d\nchecklist=(true|false)\n$/, 'issue text cannot add outputs')
   return { status: r.status, ticket: output && JSON.parse(output.split('\n')[0].slice('ticket='.length)) }
 }
 
