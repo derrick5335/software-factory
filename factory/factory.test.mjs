@@ -25,7 +25,7 @@ function repository(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
   mkdirSync(join(repo, 'factory'), { recursive: true })
-  for (const f of ['evidence.mjs', 'factory.mjs']) cpSync(join(here, f), join(repo, 'factory', f))
+  for (const f of ['evidence.mjs', 'factory.mjs', 'models.json']) cpSync(join(here, f), join(repo, 'factory', f))
   cpSync(join(here, '..', 'evidence.json'), join(repo, 'evidence.json'))
   write(repo, { 'src/add.mjs': BUG, 'test/add.test.mjs': OLD })
   sh(repo, 'git', 'init', '-qb', 'main')

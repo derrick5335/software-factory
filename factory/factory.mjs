@@ -1,7 +1,7 @@
 // Line: ticket -> Pi -> judge -> patch. Pi only edits files; every step after it is decided here.
 // Usage: node factory/factory.mjs <event.json> <out.patch>   env: PI_MODEL, PI_API_KEY, PI_BIN
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { check } from './evidence.mjs'
@@ -27,6 +27,9 @@ const git = (cwd, ...args) => {
 }
 const base = git(repo, 'rev-parse', 'HEAD').trim()
 git(repo, 'worktree', 'add', '--quiet', '--detach', work, base)
+const agentDir = join(temp, 'agent')
+mkdirSync(agentDir)
+copyFileSync(join(repo, 'factory', 'models.json'), join(agentDir, 'models.json'))
 
 const rules = {
   fix: 'Add a test that fails an assertion on the old code and passes on yours.',
@@ -46,8 +49,8 @@ ${issue.body}`
 for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
   console.log(`--- attempt ${attempt}/${ATTEMPTS}`)
   const args = ['-p', '--no-approve', '--no-extensions', '--no-skills', '--no-mcp', '--session-dir', join(temp, 'sessions'),
-    '--model', PI_MODEL, '--api-key', PI_API_KEY, ...(attempt > 1 ? ['--continue'] : []), '--', prompt]
-  const pi = spawnSync(PI_BIN, args, { cwd: work, stdio: ['ignore', 'inherit', 'inherit'], env: { PATH, HOME, CI: '1', PI_OFFLINE: '1' } })
+    '--model', PI_MODEL, ...(attempt > 1 ? ['--continue'] : []), '--', prompt]
+  const pi = spawnSync(PI_BIN, args, { cwd: work, stdio: ['ignore', 'inherit', 'inherit'], env: { PATH, HOME, PI_API_KEY, PI_CODING_AGENT_DIR: agentDir, CI: '1', PI_OFFLINE: '1' } })
   if (pi.status !== 0) stop(`Pi exited with ${pi.status ?? pi.error}`)
 
   // Pi may or may not have committed; the difference from base is what counts.

@@ -12,7 +12,7 @@ issue + factory:fix 标签
 
 ## 使用
 
-1. 设置一次：仓库变量 `PI_MODEL`（如 `provider/model-id`），仓库 secret `PI_API_KEY`。
+1. 设置一次：仓库 secret `PI_API_KEY`（智谱的 key）。模型写在 workflow 的 `PI_MODEL`，接口地址写在 `factory/models.json`。
 2. 写 issue，正文必须有 `## 验收` 一节。
 3. 打一个标签，等于确认验收用例并开工。只有仓库所有者写的 issue、由所有者打标签才会开工。
 
@@ -33,6 +33,7 @@ issue + factory:fix 标签
 |---|---|
 | `factory/evidence.mjs` | 检查器：补丁有没有证据 |
 | `factory/factory.mjs` | 流水线：取票、调 Pi、打回重做 |
+| `factory/models.json` | 模型接口：地址、协议、模型 ID |
 | `evidence.json` | 规则：测试命令、哪些是测试、哪些受保护 |
 | `.github/workflows/factory.yml` | 四个 job 和各自的权限 |
 

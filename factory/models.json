@@ -1,0 +1,14 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "glm": {
+      "baseUrl": "https://open.bigmodel.cn/api/v1",
+      "api": "openai-responses",
+      "apiKey": "$PI_API_KEY",
+      "compat": { "supportsLongCacheRetention": false },
+      "models": [
+        { "id": "glm-5.3-flash", "reasoning": true, "contextWindow": 1000000, "maxTokens": 131072 }
+      ]
+    }
+  }
+}
