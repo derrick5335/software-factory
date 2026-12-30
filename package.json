@@ -2,8 +2,13 @@
   "name": "software-factory",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.19" },
+  "engines": {
+    "node": ">=22.19"
+  },
   "scripts": {
     "test": "node --test 'test/**/*.test.mjs' 'factory/**/*.test.mjs'"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "^10.3.0"
   }
 }

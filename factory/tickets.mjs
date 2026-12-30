@@ -35,6 +35,6 @@ export function parseTickets(text) {
 export function summary(tickets) {
   return tickets.map((t, i) => {
     const strong = t.kind === 'fix' || t.kind === 'feature'
-    return `${i + 1}. [${t.kind}] ${t.title}${strong ? '' : '\n   ⚠ 这一类不要求新测试。如果行为会变，请选否。'}\n${t.body.replace(/^/gm, '   ')}`
+    return `${i + 1}. [${t.kind}] ${t.title}${strong ? '' : '\n   ⚠ 这一类的新测试不必先失败。如果行为会变，请选否。'}\n${t.body.replace(/^/gm, '   ')}`
   }).join('\n\n')
 }

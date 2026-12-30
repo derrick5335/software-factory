@@ -3,9 +3,11 @@ name: ship
 # Called by factory.yml, which holds the queue. Main cannot move between verify and land.
 on:
   workflow_call:
+    inputs:
+      ticket: { type: string, required: true }
 
 jobs:
-  # 2. Judge again on a clean machine that Pi never touched. No keys, no write access.
+  # 3. Judge again on a clean machine that Pi never touched. No keys, no write access.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -21,12 +23,12 @@ jobs:
         with: { node-version: 22 }
       - uses: actions/download-artifact@v8
         with: { name: change, path: '${{ runner.temp }}' }
-      - run: node factory/evidence.mjs "$RUNNER_TEMP/change.patch" "${LABEL#factory:}" $CONTRACT
-        env:
-          LABEL: ${{ github.event.label.name }}
-          CONTRACT: ${{ contains(github.event.issue.labels.*.name, 'contract-change') && '--allow-contract-change' || '' }}
+      - run: |
+          printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
+          node factory/evidence.mjs "$RUNNER_TEMP/change.patch" "$RUNNER_TEMP/ticket.json"
+        env: { TICKET: '${{ inputs.ticket }}' }
 
-  # 3. The only job that can write to main. Runs no code from the patch.
+  # 4. The only job that can write to main. Runs no code from the patch.
   land:
     needs: verify
     runs-on: ubuntu-latest
@@ -44,7 +46,7 @@ jobs:
           git config user.name 'software-factory[bot]'
           git config user.email 'software-factory@users.noreply.github.com'
           git apply --index --whitespace=nowarn "$RUNNER_TEMP/change.patch"
-          git commit -m "$TITLE" -m "Kind: ${LABEL#factory:}
+          git commit -m "$TITLE" -m "Kind: $KIND
           Issue: #$ISSUE
           Contract-Change: $CONTRACT
           Run: $RUN"
@@ -53,8 +55,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TITLE: ${{ github.event.issue.title }}
-          LABEL: ${{ github.event.label.name }}
-          ISSUE: ${{ github.event.issue.number }}
-          CONTRACT: ${{ contains(github.event.issue.labels.*.name, 'contract-change') && 'approved' || 'no' }}
+          TITLE: ${{ fromJSON(inputs.ticket).title }}
+          KIND: ${{ fromJSON(inputs.ticket).kind }}
+          ISSUE: ${{ fromJSON(inputs.ticket).number }}
+          CONTRACT: ${{ fromJSON(inputs.ticket).contract && 'approved' || 'no' }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

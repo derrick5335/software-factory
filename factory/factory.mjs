@@ -1,68 +1,136 @@
-// Line: ticket -> Pi -> judge -> patch. Pi only edits files; every step after it is decided here.
-// Usage: node factory/factory.mjs <event.json> <out.patch>   env: PI_MODEL, PI_API_KEY, PI_BIN
-import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+// Line: ticket -> PO plans -> Devs edit in parallel -> judge -> patch. Models only plan and edit files; every step is decided here.
+// Usage: node factory/factory.mjs <ticket.json> <out.patch>
+// env: PI_API_KEY, DEV_MODEL, PO_MODEL (leave PO_MODEL empty to let a single Dev take the whole ticket), PI_BIN
+import { spawn, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { check } from './evidence.mjs'
+import { parsePlan, PO_PROMPT } from './plan.mjs'
 
 const ATTEMPTS = 3
-const [eventPath, out] = process.argv.slice(2)
-const stop = message => { console.error(`STOPPED: ${message}`); process.exit(1) }
-
-const { issue, label } = JSON.parse(readFileSync(eventPath, 'utf8'))
-const kind = label.name.replace(/^factory:/, '')
-const allowContractChange = issue.labels.some(l => l.name === 'contract-change')
-if (!/^#+\s*(验收|acceptance)/im.test(issue.body ?? '')) stop('the issue has no "## 验收" (or "## Acceptance") section')
-const { PI_MODEL, PI_API_KEY, PI_BIN = 'pi', PATH, HOME } = process.env
-if (!PI_MODEL || !PI_API_KEY) stop('PI_MODEL and PI_API_KEY must be set')
-
+const [ticketPath, out] = process.argv.slice(2)
+const { PO_MODEL, DEV_MODEL, PI_API_KEY, PI_BIN = 'pi', PATH, HOME } = process.env
 const repo = process.cwd()
 const temp = mkdtempSync(join(tmpdir(), 'factory-'))
-const work = join(temp, 'work')
+const sessions = join(temp, 'sessions')
+const agentDir = join(temp, 'agent')
+
+function report() {
+  let calls = 0, input = 0, output = 0
+  for (const file of readdirSync(sessions, { recursive: true }).filter(f => f.endsWith('.jsonl'))) {
+    for (const line of readFileSync(join(sessions, file), 'utf8').split('\n').filter(Boolean)) {
+      const usage = JSON.parse(line).message?.usage
+      if (usage) { calls++; input += usage.input + usage.cacheRead + usage.cacheWrite; output += usage.output }
+    }
+  }
+  console.log(`USAGE calls=${calls} input=${input} output=${output} seconds=${Math.round(process.uptime())}`)
+}
+const stop = message => { console.error(`STOPPED: ${message}`); report(); process.exit(1) }
+
+mkdirSync(sessions)
+mkdirSync(agentDir)
+copyFileSync(join(repo, 'factory', 'models.json'), join(agentDir, 'models.json'))
+const ticket = JSON.parse(readFileSync(ticketPath, 'utf8'))
+const isProtected = file => new RegExp(JSON.parse(readFileSync(join(repo, 'evidence.json'), 'utf8')).protected).test(file)
+if (!/^#+\s*(验收|acceptance)/im.test(ticket.body ?? '')) stop('the issue has no "## 验收" (or "## Acceptance") section')
+if (!DEV_MODEL || !PI_API_KEY) stop('DEV_MODEL and PI_API_KEY must be set')
+
 const git = (cwd, ...args) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 })
   if (r.status !== 0) stop(`git ${args[0]}: ${r.stderr}`)
   return r.stdout
 }
-const base = git(repo, 'rev-parse', 'HEAD').trim()
-git(repo, 'worktree', 'add', '--quiet', '--detach', work, base)
-const agentDir = join(temp, 'agent')
-mkdirSync(agentDir)
-copyFileSync(join(repo, 'factory', 'models.json'), join(agentDir, 'models.json'))
+const worktree = (name, commit) => {
+  const dir = join(temp, name)
+  git(repo, 'worktree', 'add', '--quiet', '--detach', dir, commit)
+  return dir
+}
+
+// One Pi process. The same session name continues the same conversation.
+function pi({ name, model, cwd, prompt, resume = false, tools = [] }) {
+  const args = ['-p', '--no-approve', '--no-extensions', '--no-skills', '--no-mcp', '--session-dir', join(sessions, name),
+    '--model', model, ...tools, ...(resume ? ['--continue'] : []), '--', prompt]
+  const env = { PATH, HOME, PI_API_KEY, PI_CODING_AGENT_DIR: agentDir, CI: '1', PI_OFFLINE: '1' }
+  return new Promise(resolve => {
+    const child = spawn(PI_BIN, args, { cwd, env, stdio: ['ignore', 'pipe', 'inherit'] })
+    let text = ''
+    child.stdout.on('data', d => { text += d })
+    child.on('error', error => stop(`Pi did not start: ${error.message}`))
+    child.on('close', code => {
+      console.log(`[${name}] ${text.trim()}`)
+      if (code !== 0) stop(`Pi (${name}) exited with ${code}`)
+      resolve(text)
+    })
+  })
+}
 
 const rules = {
   fix: 'Add a test that fails an assertion on the old code and passes on yours.',
   feature: 'Add a test that fails on the old code and passes on yours.',
-  refactor: 'Do not change any test.',
-  'test-refactor': 'Change only tests.',
-  chore: 'All tests must stay green.',
+  refactor: 'Behaviour must not change. Add a test that pins down existing behaviour and passes on both the old and the new code. Do not change existing tests.',
+  'test-refactor': 'Change only tests. The tests must not get weaker: mutation testing compares them.',
+  chore: 'All tests must stay green. Add a test that checks the result.',
 }
-let prompt = `Resolve this ticket by editing files in the current directory. Do not commit.
-Kind: ${kind}. ${rules[kind] ?? ''} Do not edit existing tests to fit your code.
-Test rules are in evidence.json; that file, AGENTS.md, factory/ and .github/ are off limits.
+const brief = `Kind: ${ticket.kind}. ${rules[ticket.kind] ?? ''}
+Put "#${ticket.number}" in the name of every test you add. Do not edit existing tests to fit new code.
+Test rules are in evidence.json. These files are off limits: evidence.json, AGENTS.md, package.json, stryker.config.json, factory/, .github/, .pi/.
 
-# ${issue.title}
+# ${ticket.title}
 
-${issue.body}`
+${ticket.body}`
+
+const base = git(repo, 'rev-parse', 'HEAD').trim()
+const work = worktree('work', base)
+let feedback = ''
+
+async function makePlan(attempt) {
+  if (!PO_MODEL) return [{ title: 'the whole ticket', instructions: '' }]
+  let prompt = attempt === 1 ? `${PO_PROMPT}\n\n${brief}` : `${feedback}\n\nEarlier edits are already in the directory. Plan only what is still needed, in the same JSON format.`
+  for (let i = 1; ; i++) {
+    const reply = await pi({ name: 'po', model: PO_MODEL, cwd: work, prompt, resume: attempt > 1 || i > 1, tools: ['--tools', 'read,grep,find,ls'] })
+    try {
+      return parsePlan(reply, isProtected)
+    } catch (error) {
+      if (i === ATTEMPTS) stop(`no valid plan: ${error.message}`)
+      prompt = `Your plan was rejected: ${error.message}\nReply again with JSON only.`
+    }
+  }
+}
 
 for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
   console.log(`--- attempt ${attempt}/${ATTEMPTS}`)
-  const args = ['-p', '--no-approve', '--no-extensions', '--no-skills', '--no-mcp', '--session-dir', join(temp, 'sessions'),
-    '--model', PI_MODEL, ...(attempt > 1 ? ['--continue'] : []), '--', prompt]
-  const pi = spawnSync(PI_BIN, args, { cwd: work, stdio: ['ignore', 'inherit', 'inherit'], env: { PATH, HOME, PI_API_KEY, PI_CODING_AGENT_DIR: agentDir, CI: '1', PI_OFFLINE: '1' } })
-  if (pi.status !== 0) stop(`Pi exited with ${pi.status ?? pi.error}`)
-
-  // Pi may or may not have committed; the difference from base is what counts.
+  const tasks = await makePlan(attempt)
   git(work, 'add', '-A')
-  writeFileSync(out, git(work, 'diff', '--cached', '--binary', '--no-renames', base))
-  const result = check({ repo, patch: out, kind, allowContractChange })
-  if (result.ok) {
-    console.log(`PASS (${result.evidence})`)
-    process.exit(0)
+  git(work, '-c', 'user.name=factory', '-c', 'user.email=factory@localhost', 'commit', '--quiet', '--allow-empty', '--no-verify', '-m', `attempt ${attempt}`)
+  const start = git(work, 'rev-parse', 'HEAD').trim()
+  const team = tasks.map(t => `- ${t.title}: ${t.files?.join(', ') ?? 'all files'}`).join('\n')
+
+  let ignored = []
+  const patches = await Promise.all(tasks.map(async (task, i) => {
+    const name = `dev-${attempt}-${i + 1}`
+    const cwd = worktree(name, start)
+    const scope = task.files ? `\n\nYou are one of ${tasks.length} developers working in parallel:\n${team}\n\nYour task: ${task.title}\n${task.instructions}\n\nYou may only touch: ${task.files.join(', ')}. Other edits are thrown away. Tests that need another developer's files can fail here; that is fine.` : ''
+    await pi({ name, model: DEV_MODEL, cwd, prompt: `Do this work by editing files in the current directory. Do not commit.\n${brief}${scope}${feedback && `\n\n${feedback}`}` })
+    git(cwd, 'add', '-A')
+    const changed = git(cwd, 'diff', '--cached', '--no-renames', '--name-only', '-z', start).split('\0').filter(Boolean)
+    const mine = changed.filter(f => !task.files || task.files.includes(f))
+    ignored.push(...changed.filter(f => !mine.includes(f)))
+    return mine.length ? git(cwd, 'diff', '--cached', '--binary', '--no-renames', start, '--', ...mine.map(f => `:(literal)${f}`)) : ''
+  }))
+  // Every file has one owner, so the patches cannot conflict.
+  for (const [i, patch] of patches.entries()) {
+    if (!patch) continue
+    const file = join(temp, `dev-${attempt}-${i + 1}.patch`)
+    writeFileSync(file, patch)
+    git(work, 'apply', '--index', '--whitespace=nowarn', file)
   }
-  console.log(`REJECTED: ${result.reason}`)
+
+  writeFileSync(out, git(work, 'diff', '--cached', '--binary', '--no-renames', base))
+  const result = check({ repo, patch: out, ticket })
+  console.log(result.ok ? `PASS (${result.evidence}) devs=${tasks.length}` : `REJECTED: ${result.reason}`)
+  if (result.ok) { report(); process.exit(0) }
   if (result.needsHuman) stop('a person must decide. To accept changed behaviour, add the "contract-change" label and re-apply the factory label.')
-  prompt = `The checker rejected your change:\n\n${result.reason}\n\nFix it. The same rules apply.`
+  feedback = `The checker rejected the work so far:\n${result.reason}${ignored.length ? `\nEdits outside the plan were thrown away: ${ignored.join(', ')}` : ''}\nFix it. The same rules apply.`
 }
 stop(`no evidence after ${ATTEMPTS} attempts`)

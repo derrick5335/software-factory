@@ -1,6 +1,6 @@
 // Judge: does this patch carry evidence for its kind of change?
 // Runs from an untouched checkout of the base commit, so a patch can never relax its own rules.
-// Usage: node factory/evidence.mjs <patch> <kind> [--allow-contract-change]
+// Usage: node factory/evidence.mjs <patch> <ticket.json>
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,7 +15,16 @@ function git(cwd, ...args) {
   return r.stdout
 }
 
-export function check({ repo, patch, kind, allowContractChange = false }) {
+// Net size of product code: lines and characters, without blank and comment lines.
+const COMMENT = /^\s*(\/\/|\/\*|\*|#|$)/
+const size = text => {
+  const lines = text.split('\n').filter(l => !COMMENT.test(l))
+  return { lines: lines.length, chars: lines.join('').replace(/\s/g, '').length }
+}
+
+/** ticket: { number, kind, contract, async }. async marks the factory's own refactoring runs, which must also reach a goal. */
+export function check({ repo, patch, ticket }) {
+  const { number, kind } = ticket
   const no = (reason, needsHuman = false) => ({ ok: false, needsHuman, reason })
   if (!KINDS.includes(kind)) return no(`unknown kind "${kind}"`, true)
 
@@ -49,6 +58,17 @@ export function check({ repo, patch, kind, allowContractChange = false }) {
       if (cmd !== rules.setup) return { pass: r.status === 0, output }
     }
   }
+  const read = (tree, file) => git(repo, 'ls-tree', tree, '--', `:(literal)${file}`) ? git(repo, 'show', `${tree}:${file}`) : ''
+  // Mutants that no test notices, on one tree.
+  const undetected = tree => {
+    const dir = checkout(tree)
+    for (const cmd of rules.mutation.run) {
+      const r = spawnSync(cmd[0], cmd.slice(1), { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 900_000 })
+      if (r.status !== 0) throw new Error(`mutation testing failed: ${`${r.stdout}${r.stderr}`.slice(-3000)}`)
+    }
+    const report = JSON.parse(readFileSync(join(dir, rules.mutation.report), 'utf8'))
+    return Object.values(report.files).flatMap(f => f.mutants).filter(m => ['Survived', 'NoCoverage'].includes(m.status)).length
+  }
   const tail = r => `\n${r.output.slice(-3000)}`
 
   try {
@@ -66,31 +86,64 @@ export function check({ repo, patch, kind, allowContractChange = false }) {
 
     const forbidden = names.filter(matches('protected'))
     if (forbidden.length) return no(`protected files changed: ${forbidden.join(', ')}`)
-    if (kind === 'refactor' && tests.length) return no(`refactor must not change tests: ${tests.join(', ')}`)
+    const edited = files.filter(f => f.status !== 'A' && isTest(f.name)).map(f => f.name)
+    if (kind === 'refactor' && edited.length) return no(`refactor may add tests but not change them: ${edited.join(', ')}`)
     if (kind === 'test-refactor' && product.length) return no(`test-refactor must not change product code: ${product.join(', ')}`)
+    if (['fix', 'feature', 'refactor'].includes(kind) && !product.length) return no(`${kind} changes no product code`)
+
+    // Every ticket leaves a test that names it.
+    const namesTicket = text => new RegExp(`#${number}\\b`).test(text)
+    const specs = files.filter(f => f.status !== 'D' && isTest(f.name) && matches('specFiles')(f.name)).map(f => f.name)
+    const own = specs.filter(f => namesTicket(read(next, f)) && !namesTicket(read(base, f)))
+    if (!own.length) return no(`add a test with "#${number}" in its name: every ticket leaves a test behind`)
+
+    if (ticket.async) {
+      const total = (tree, list, measure) => list.reduce((sum, f) => sum + measure(read(tree, f)), 0)
+      if (kind === 'refactor') {
+        const code = product.filter(matches('productFiles'))
+        for (const unit of ['lines', 'chars']) {
+          const [before, after] = [base, next].map(tree => total(tree, code, text => size(text)[unit]))
+          if (after >= before) return no(`product code must shrink, but ${unit} went from ${before} to ${after} in the changed files`)
+        }
+      } else {
+        const isUpper = matches('upperTests')
+        const [before, after] = [base, next].map(tree => total(tree, tests.filter(isUpper), text => (text.match(/\b(test|it)\(/g) ?? []).length))
+        if (after >= before) return no(`upper-layer tests must decrease, but went from ${before} to ${after}`)
+        if (!own.some(f => !isUpper(f))) return no('the replacement test must be below the upper layers')
+      }
+    }
 
     const green = run(checkout(next), rules.all)
     if (!green.pass) return no(`tests fail on the new code${tail(green)}`)
 
     let evidence = 'green'
     if (kind === 'fix' || kind === 'feature') {
-      const specs = files.filter(f => f.status !== 'D' && isTest(f.name) && matches('specFiles')(f.name)).map(f => f.name)
-      if (!specs.length) return no(`${kind} needs a new or changed test`)
-      if (!product.length) return no(`${kind} changes no product code`)
       // New tests on old code must be red.
       const red = run(checkout(base, tests, next), specs)
       if (red.pass) return no('the new tests already pass on the old code, so they prove nothing')
       evidence = new RegExp(rules.assertion).test(red.output) ? 'strong' : 'weak'
       if (kind === 'fix' && evidence === 'weak') return no(`the new tests crash on the old code instead of failing an assertion${tail(red)}`)
     }
+    if (kind === 'refactor') {
+      // New tests on old code must be green: they pin down behaviour that already exists.
+      const same = run(checkout(base, tests, next), specs)
+      if (!same.pass) return no(`the new tests fail on the old code, so behaviour changed. That is a fix or a feature${tail(same)}`)
+    }
 
     // Old tests are the contract: they must still hold on the new code.
     if (kind !== 'test-refactor' && files.some(f => f.status !== 'A' && isTest(f.name))) {
       const contract = run(checkout(next, tests, base), rules.all)
       if (!contract.pass) {
-        if (!allowContractChange) return no(`the original tests fail on the new code, so existing behaviour changed${tail(contract)}`, true)
+        if (!ticket.contract) return no(`the original tests fail on the new code, so existing behaviour changed${tail(contract)}`, true)
         evidence += ', contract change approved'
       }
+    }
+
+    // Refactoring must not weaken the net: no more unnoticed mutants than before.
+    if (kind === 'refactor' || kind === 'test-refactor') {
+      const [before, after] = [undetected(base), undetected(next)]
+      if (after > before) return no(`the tests got weaker: undetected mutants went from ${before} to ${after}`)
+      evidence += `, undetected mutants ${before} -> ${after}`
     }
     return { ok: true, evidence }
   } catch (error) {
@@ -102,8 +155,8 @@ export function check({ repo, patch, kind, allowContractChange = false }) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const [patch, kind, flag] = process.argv.slice(2)
-  const result = check({ repo: process.cwd(), patch, kind, allowContractChange: flag === '--allow-contract-change' })
+  const [patch, ticket] = process.argv.slice(2)
+  const result = check({ repo: process.cwd(), patch, ticket: JSON.parse(readFileSync(ticket, 'utf8')) })
   console.log(result.ok ? `PASS (${result.evidence})` : `REJECTED: ${result.reason}`)
   process.exitCode = result.ok ? 0 : 1
 }

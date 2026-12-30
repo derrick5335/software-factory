@@ -3,6 +3,12 @@ name: factory
 on:
   issues:
     types: [labeled]
+  schedule:
+    - cron: '0 18 * * 1' # test refactoring: move tests down the pyramid
+    - cron: '0 18 * * 4' # code refactoring: shrink product code
+  workflow_dispatch:
+    inputs:
+      kind: { type: choice, options: [test-refactor, refactor], required: true }
   push:
     branches: [main]
   pull_request:
@@ -10,12 +16,12 @@ on:
 permissions: {}
 
 concurrency:
-  group: factory-${{ github.event.issue.number || github.ref }}
+  group: factory-${{ github.event.issue.number || github.run_id }}
 
 jobs:
   # Pushes and PRs: the factory's own tests, including the bad samples.
   test:
-    if: github.event_name != 'issues'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: { contents: read }
@@ -26,12 +32,31 @@ jobs:
         with: { node-version: 22 }
       - run: npm test
 
-  # 1. Pi edits files. Holds the model key, cannot write to GitHub.
-  build:
-    # Public repository: only tickets written and labelled by the owner may start Pi.
+  # 1. One event becomes one ticket.
+  ticket:
+    # Public repository: only tickets written and labelled by the owner may start the models.
     if: >-
-      github.event_name == 'issues' && startsWith(github.event.label.name, 'factory:') &&
-      github.event.issue.user.login == github.repository_owner && github.event.sender.login == github.repository_owner
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && startsWith(github.event.label.name, 'factory:') &&
+      github.event.issue.user.login == github.repository_owner && github.event.sender.login == github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, issues: write }
+    outputs:
+      ticket: ${{ steps.ticket.outputs.ticket }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - id: ticket
+        run: node factory/ticket.mjs "$GITHUB_EVENT_PATH"
+        env: { GH_TOKEN: '${{ github.token }}' }
+
+  # 2. The PO plans, the Devs edit files. Holds the model key, cannot write to GitHub.
+  build:
+    needs: ticket
+    if: needs.ticket.outputs.ticket
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions: { contents: read }
@@ -41,33 +66,40 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: npm install --global --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
-      - run: node factory/factory.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/change.patch"
+      - run: |
+          printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
+          node factory/factory.mjs "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/change.patch"
         env:
-          PI_MODEL: glm/glm-5.3-flash
+          TICKET: ${{ needs.ticket.outputs.ticket }}
+          PO_MODEL: glm/glm-5.3-flash
+          DEV_MODEL: glm/glm-5.3-flash
           PI_API_KEY: ${{ secrets.PI_API_KEY }}
       - uses: actions/upload-artifact@v7
         with: { name: change, path: '${{ runner.temp }}/change.patch', if-no-files-found: error }
 
-  # 2 and 3. Judge and land, one ticket at a time, always against the newest main.
+  # 3 and 4. Judge and land, one ticket at a time, always against the newest main.
   ship:
-    needs: build
+    needs: [ticket, build]
     concurrency: { group: ship, queue: max }
     permissions: { contents: write, issues: write }
     uses: ./.github/workflows/ship.yml
+    with: { ticket: '${{ needs.ticket.outputs.ticket }}' }
 
-  # Anything red above: hand the ticket back to a person.
+  # Anything red above: hand the ticket back to a person. A scheduled ticket is closed; the next run writes a new one.
   report:
-    needs: [build, ship]
-    if: failure()
+    needs: [ticket, build, ship]
+    if: failure() && needs.ticket.outputs.ticket
     runs-on: ubuntu-latest
     permissions: { issues: write }
     steps:
       - run: |
-          gh issue edit "$ISSUE" --remove-label "$LABEL"
           gh issue comment "$ISSUE" --body "Stopped, main is unchanged. Reason: $RUN"
+          if [ "$ASYNC" = true ]; then gh issue close "$ISSUE" --reason 'not planned'
+          else gh issue edit "$ISSUE" --remove-label "$LABEL"; fi
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ fromJSON(needs.ticket.outputs.ticket).number }}
+          ASYNC: ${{ fromJSON(needs.ticket.outputs.ticket).async }}
           LABEL: ${{ github.event.label.name }}
-          ISSUE: ${{ github.event.issue.number }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
