@@ -15,8 +15,8 @@
 检查器、流程、原则和目标都不在工厂能改的范围内。
 检查：代码 `factory/factory.test.mjs` → `patch that edits the principles`
 
-## P4 动手前人批准一次，批准什么就做什么
-检查：代码 `.github/workflows/factory.yml` → `needs.approve.result == 'success'`，`factory/factory.test.mjs` → `line: the approved tasks go straight to the Devs`
+## P4 动手前和合并前各由人批准一次，批准什么就做什么
+检查：代码 `.github/workflows/factory.yml` → `needs.approve.result == 'success'`，`.github/workflows/factory.yml` → `needs.merge.result == 'success'`，`factory/factory.test.mjs` → `line: the approved tasks go straight to the Devs`
 
 ## P5 旧测试是契约，改变已有行为要由人批准
 检查：代码 `factory/factory.test.mjs` → `fix that edits an old test to fit`

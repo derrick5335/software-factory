@@ -7,8 +7,9 @@
 /justdothem 多个任务：Orchestrator（代码）按依赖放行，互不相关的票并行，每张票一个 PO
   → 分类、拆票、排依赖，建票
   → checklist  PO 分析、拆任务，每项附证据，代码核对证据和文件不重叠                                （同 build）
-  → approve    人只在这里确认一次：做什么，怎么做。批准后才动手                    （无模型 key）
+  → approve    人确认做什么、怎么做。批准后才动手                               （无模型 key）
   → build   Dev 按批准的任务并行写；检查不过，PO 带着原因重新拆，最多 3 次  （有模型 key，无 GitHub 写权限）
+  → merge   人看改动，批准后才合并                                                          （无模型 key）
   → ship    排队，一次一张
       verify  在干净机器上，用最新 main 和它的检查器重判                              （无 key，无写权限）
       land    提交到 main，关闭 issue                                                 （唯一能写 main，不运行补丁里的代码）
@@ -22,10 +23,12 @@
 
 ## 使用
 
-设置一次：仓库 secret `PI_API_KEY`（智谱的 key），本机登录 `gh`，本机环境变量 `PI_API_KEY`，以及一个必须由你批准的环境：
+设置一次：仓库 secret `PI_API_KEY`（智谱的 key），本机登录 `gh`，本机环境变量 `PI_API_KEY`，以及两个必须由你批准的环境：
 
 ```bash
-echo "{\"reviewers\":[{\"type\":\"User\",\"id\":$(gh api user --jq .id)}]}" | gh api -X PUT repos/derrick5335/software-factory/environments/approve --input -
+for e in approve merge; do
+  echo "{\"reviewers\":[{\"type\":\"User\",\"id\":$(gh api user --jq .id)}]}" | gh api -X PUT repos/derrick5335/software-factory/environments/$e --input -
+done
 ```
 
 没配好时流程会停下，不会放行。
@@ -38,7 +41,7 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 ```
 
 可选，把通知发到飞书：在飞书群里加一个[自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)，安全设置选“自定义关键词”，填 `软件工厂`，再把它的 webhook 地址存成仓库 secret。
-等批准、已落地、已停下时各发一条带链接的消息。不设这个 secret 就不发。
+开工前和合并前等你批准时，各发一条带链接的消息。不设这个 secret 就不发。
 
 ```bash
 gh secret set FEISHU_WEBHOOK -R derrick5335/software-factory
@@ -64,7 +67,7 @@ gh secret set FEISHU_WEBHOOK -R derrick5335/software-factory
 
 其他类型只有三项：影响范围和回归风险、原则目标旧决定、过去的失败经验。
 
-清单在运行页面上，点 Review deployments 批准或拒绝。分错或拆错也在这里拒绝。拒绝后改票的正文，重新打标签即可重做。批准过的清单会留在票里。
+清单和合并前的改动都在运行页面上，点 Review deployments 批准或拒绝。分错或拆错也在这里拒绝。拒绝后改票的正文，重新打标签即可重做。批准过的清单会留在票里。
 
 ## 沉淀
 

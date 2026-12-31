@@ -9,7 +9,7 @@ on:
       LAND_KEY: { required: true }
 
 jobs:
-  # 5. Judge again on a clean machine that Pi never touched. No keys, no write access.
+  # 6. Judge again on a clean machine that Pi never touched. No keys, no write access.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -30,7 +30,7 @@ jobs:
           node factory/evidence.mjs "$RUNNER_TEMP/change.patch" "$RUNNER_TEMP/ticket.json"
         env: { TICKET: '${{ inputs.ticket }}' }
 
-  # 6. The only job that can write to main. Runs no code from the patch.
+  # 7. The only job that can write to main. Runs no code from the patch.
   land:
     needs: verify
     runs-on: ubuntu-latest

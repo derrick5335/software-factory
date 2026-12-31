@@ -142,6 +142,8 @@ jobs:
         run: |
           printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
           node factory/factory.mjs "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/change.patch" ${APPROVED:+"$APPROVED/checklist.md" "$APPROVED/tasks.json"}
+          # What the owner looks at before the merge. A summary holds at most 1 MiB.
+          { echo '````diff'; head -c 900000 "$RUNNER_TEMP/change.patch"; printf '\n````\n'; } >> "$GITHUB_STEP_SUMMARY"
         env:
           TICKET: ${{ needs.ticket.outputs.ticket }}
           APPROVED: ${{ needs.ticket.outputs.checklist == 'true' && runner.temp || '' }}
@@ -151,10 +153,26 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: change, path: '${{ runner.temp }}/change.patch', if-no-files-found: error }
 
-  # 5 and 6. Judge and land, one ticket at a time, always against the newest main.
-  ship:
+  # 5. The owner approves once more before main changes. Not inside ship, where a waiting ticket would hold up all others.
+  merge:
     needs: [ticket, build]
-    if: "!cancelled() && needs.build.result == 'success'"
+    if: needs.ticket.outputs.checklist == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: read }
+    environment: merge
+    steps:
+      - run: |
+          ok=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" --jq 'any(.[]; .state == "approved" and .user.login == env.GITHUB_REPOSITORY_OWNER and any(.environments[]; .name == "merge"))')
+          [ "$ok" = true ] || { echo "::error::nobody approved the merge; does the merge environment have a required reviewer?"; exit 1; }
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+
+  # 6 and 7. Judge and land, one ticket at a time, always against the newest main.
+  ship:
+    needs: [ticket, build, merge]
+    if: "!cancelled() && needs.build.result == 'success' && (needs.ticket.outputs.checklist == 'false' || needs.merge.result == 'success')"
     concurrency: { group: ship, queue: max }
     permissions: { contents: read, issues: write }
     uses: ./.github/workflows/ship.yml
@@ -162,7 +180,7 @@ jobs:
     # Lives in the `land` environment, so only the land job sees a value. Not passed = silently empty.
     secrets: { LAND_KEY: '${{ secrets.LAND_KEY }}' }
 
-  # 7. Start the tickets that waited for this one. The ticket job checks whether they still wait for others.
+  # 8. Start the tickets that waited for this one. The ticket job checks whether they still wait for others.
   next:
     needs: [ticket, ship]
     if: "!cancelled() && needs.ship.result == 'success'"
@@ -180,13 +198,13 @@ jobs:
 
   # Anything red above: write down why, and hand the ticket back to a person. The next checklist has to quote these reasons. A scheduled ticket is closed; the next run writes a new one.
   report:
-    needs: [ticket, checklist, approve, build, ship]
+    needs: [ticket, checklist, approve, build, merge, ship]
     if: failure() && needs.ticket.outputs.ticket
     runs-on: ubuntu-latest
     permissions: { actions: read, issues: write }
     steps:
       - run: |
-          rejected=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" --jq '.[] | select(.state == "rejected") | "清单被人拒绝：" + (if .comment == "" then "没写原因" else .comment end)')
+          rejected=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/approvals" --jq '.[] | select(.state == "rejected") | (if any(.environments[]; .name == "merge") then "合并被人拒绝：" else "清单被人拒绝：" end) + (if .comment == "" then "没写原因" else .comment end)')
           reason=$(jq -r . <<< "${REASON:-null}")
           [ "$reason" != null ] || reason=${rejected:-见运行日志}
           printf 'Stopped, main is unchanged. Run: %s\n\n````\n%s\n````\n' "$RUN" "$reason" | gh issue comment "$ISSUE" --body-file -
@@ -201,20 +219,20 @@ jobs:
           LABEL: factory:${{ fromJSON(needs.ticket.outputs.ticket).kind }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-  # Optional messages to Feishu. No job waits for them, so a failed message never stops a ticket.
-  ask:
+  # Optional messages to Feishu when the owner has to decide. No job waits for them, so a failed message never lets a ticket through.
+  ask_approve:
     needs: [ticket, checklist]
     permissions: {}
     uses: ./.github/workflows/feishu.yml
     with:
-      text: "等你批准 #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+      text: "开工前，等你批准 #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
     secrets: { FEISHU_WEBHOOK: '${{ secrets.FEISHU_WEBHOOK }}' }
 
-  result:
-    needs: [ticket, ship, report]
-    if: "!cancelled() && (needs.ship.result == 'success' || needs.report.result != 'skipped')"
+  ask_merge:
+    needs: [ticket, build]
+    if: needs.ticket.outputs.checklist == 'true'
     permissions: {}
     uses: ./.github/workflows/feishu.yml
     with:
-      text: "${{ needs.ship.result == 'success' && '已落地' || '已停下' }} #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/issues/${{ fromJSON(needs.ticket.outputs.ticket).number }}"
+      text: "合并前，等你批准 #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
     secrets: { FEISHU_WEBHOOK: '${{ secrets.FEISHU_WEBHOOK }}' }
