@@ -6,9 +6,13 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "test": "node --test 'test/**/*.test.mjs' 'factory/**/*.test.mjs'"
+    "test": "node --test 'test/**/*.test.mjs' 'factory/**/*.test.mjs'",
+    "feishu": "node --env-file-if-exists=.env factory/feishu-bot.mjs"
   },
   "devDependencies": {
     "@stryker-mutator/core": "^10.3.0"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.78.0"
   }
 }

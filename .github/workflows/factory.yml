@@ -219,20 +219,24 @@ jobs:
           LABEL: factory:${{ fromJSON(needs.ticket.outputs.ticket).kind }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-  # Optional messages to Feishu when the owner has to decide. No job waits for them, so a failed message never lets a ticket through.
+  # Optional: a Feishu card for each approval. No job waits for these, so a failed message never lets a ticket through.
   ask_approve:
     needs: [ticket, checklist]
-    permissions: {}
+    permissions: { contents: read }
     uses: ./.github/workflows/feishu.yml
-    with:
-      text: "开工前，等你批准 #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-    secrets: { FEISHU_WEBHOOK: '${{ secrets.FEISHU_WEBHOOK }}' }
+    with: { env: approve, ticket: '${{ needs.ticket.outputs.ticket }}', artifact: checklist, file: checklist.md }
+    secrets:
+      FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+      FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+      FEISHU_OPEN_ID: ${{ secrets.FEISHU_OPEN_ID }}
 
   ask_merge:
     needs: [ticket, build]
     if: needs.ticket.outputs.checklist == 'true'
-    permissions: {}
+    permissions: { contents: read }
     uses: ./.github/workflows/feishu.yml
-    with:
-      text: "合并前，等你批准 #${{ fromJSON(needs.ticket.outputs.ticket).number }} ${{ fromJSON(needs.ticket.outputs.ticket).title }}\n${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-    secrets: { FEISHU_WEBHOOK: '${{ secrets.FEISHU_WEBHOOK }}' }
+    with: { env: merge, ticket: '${{ needs.ticket.outputs.ticket }}', artifact: change, file: change.patch }
+    secrets:
+      FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+      FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+      FEISHU_OPEN_ID: ${{ secrets.FEISHU_OPEN_ID }}

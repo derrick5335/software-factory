@@ -40,12 +40,15 @@ pi --model glm/glm-5.3-flash      # 在仓库目录里启动，信任项目
 /justdothem #12 #13
 ```
 
-可选，把通知发到飞书：在飞书群里加一个[自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)，安全设置选“自定义关键词”，填 `软件工厂`，再把它的 webhook 地址存成仓库 secret。
-开工前和合并前等你批准时，各发一条带链接的消息。不设这个 secret 就不发。
+可选，在飞书里批准。在你的电脑上运行，第一次会给出一个链接，用飞书确认后自动创建机器人，三个参数自动存好：
 
 ```bash
-gh secret set FEISHU_WEBHOOK -R derrick5335/software-factory
+npm ci
+npm run feishu
 ```
+
+之后开工前和合并前各来一张卡片，直接点批准或拒绝，拒绝可以写理由。卡片由 GitHub 发，点击由这个程序通过 WebSocket 接收，再用本机的 `gh` 提交，所以它要开着。
+没开时点击不会生效，票停在原地等，可以点卡片上的链接到 GitHub 批准。不运行它就不启用。
 
 也可以不用 Pi：写一张带 `## 验收` 的 issue，再打标签。
 票之间的先后用 GitHub 自带的 [issue 依赖](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/creating-issue-dependencies)（blocked by）表示，要在打标签之前设好。
@@ -109,10 +112,11 @@ gh secret set FEISHU_WEBHOOK -R derrick5335/software-factory
 | `factory/plan.mjs` | 校验 PO 的拆分 |
 | `factory/models.json` | 模型接口：地址、协议、模型 ID |
 | `factory/tickets.mjs` | 校验模型拆出来的票 |
+| `factory/feishu.mjs`、`factory/feishu-bot.mjs` | 可选：在 GitHub 上发飞书卡片；在你电脑上接收点击 |
 | `.pi/extensions/justdoit.ts` | 入口命令 `/justdoit` 和 `/justdothem` |
 | `evidence.json` | 规则：测试命令、哪些是测试、哪些受保护 |
 | `stryker.config.json` | 变异测试配置 |
-| `.github/workflows/` | 各个 job 和各自的权限；`ship.yml` 负责重判和落地，`feishu.yml` 负责飞书消息 |
+| `.github/workflows/` | 各个 job 和各自的权限；`ship.yml` 负责重判和落地，`feishu.yml` 负责发飞书卡片 |
 
 `src/` 和 `test/` 是试跑用的样例项目。
 
@@ -122,7 +126,7 @@ gh secret set FEISHU_WEBHOOK -R derrick5335/software-factory
 
 ## 已知边界
 
-- 飞书自定义机器人只能单向发消息，批准仍要点链接到 GitHub。清单和失败原因照旧写在票里，流程要读；GitHub 自己的邮件要在 GitHub 个人设置里关。
+- 飞书卡片发送失败时，那次运行会变红，票停在原地等批准。GitHub 最多等 30 天，飞书卡片发出 14 天后不能再更新。
 - 清单里的引文属实，不等于推理正确。根因和价值是否成立，要人来判断。
 - 拒绝清单时请写一句原因，没写的话失败记录里只有“没写原因”。
 - 代码保证原则和失败记录被读到、被引用，不保证模型用得对。

@@ -1,27 +1,37 @@
 name: feishu
 
-# Optional: sends one message to a Feishu group. Without the FEISHU_WEBHOOK secret it does nothing.
-# https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot
+# Optional: sends the owner a Feishu card with buttons. Without the FEISHU secrets it does nothing.
 on:
   workflow_call:
     inputs:
-      text: { type: string, required: true }
+      env: { type: string, required: true, description: 'The environment that waits: approve or merge' }
+      ticket: { type: string, required: true }
+      artifact: { type: string, required: true }
+      file: { type: string, required: true }
     secrets:
-      FEISHU_WEBHOOK: { required: false }
-
-permissions: {}
+      FEISHU_APP_ID: { required: false }
+      FEISHU_APP_SECRET: { required: false }
+      FEISHU_OPEN_ID: { required: false }
 
 jobs:
   send:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: { contents: read }
     steps:
-      # Feishu can refuse a message with HTTP 200, so read the code in the reply.
+      - uses: actions/checkout@v7
+        with: { ref: main, persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v8
+        with: { name: '${{ inputs.artifact }}', path: '${{ runner.temp }}' }
       - run: |
-          [ -n "$FEISHU_WEBHOOK" ] || exit 0
-          jq -n --arg text "软件工厂 $TEXT" '{msg_type: "text", content: {text: $text}}' |
-            curl -sS -H 'Content-Type: application/json' -d @- "$FEISHU_WEBHOOK" |
-            jq -es '.[0].code == 0 or error(tostring)'
+          printf '%s' "$TICKET" > "$RUNNER_TEMP/ticket.json"
+          node factory/feishu.mjs "$WAITING" "$RUNNER_TEMP/ticket.json" "$RUNNER_TEMP/$FILE"
         env:
-          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
-          TEXT: ${{ inputs.text }}
+          TICKET: ${{ inputs.ticket }}
+          WAITING: ${{ inputs.env }}
+          FILE: ${{ inputs.file }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_OPEN_ID: ${{ secrets.FEISHU_OPEN_ID }}
