@@ -17,9 +17,7 @@ export function table(rows) {
     Math.max(...rows.map((row) => (row[c] ?? '').length)),
   );
   const lines = rows.map((row) =>
-    Array.from({ length: columnCount }, (_, c) =>
-      c === columnCount - 1 ? (row[c] ?? '') : (row[c] ?? '').padEnd(widths[c]),
-    )
+    Array.from({ length: columnCount }, (_, c) => (row[c] ?? '').padEnd(widths[c]))
       .join('  ')
       .replace(/\s+$/, ''),
   );
